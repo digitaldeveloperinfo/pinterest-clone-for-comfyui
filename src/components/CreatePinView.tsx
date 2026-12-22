@@ -55,6 +55,7 @@ import type {
 type DraftGalleryItem = {
   url: string;
   rawFile?: File; // Original File kept in memory for zero-bloat multipart upload
+  sha256?: string;
   fileInfo?: FileInfo;
   positivePrompt?: string;
   negativePrompt?: string;
@@ -62,14 +63,62 @@ type DraftGalleryItem = {
   metaDetected?: boolean;
 };
 
+async function computeFileSha256Hex(file: File): Promise<string | null> {
+  try {
+    if (typeof window === 'undefined' || !window.crypto?.subtle) return null;
+    const buf = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
+function extractMediaHashFromUrl(url?: string): string | null {
+  if (!url) return null;
+  const match = url.match(/media(?:%2F|\/)([a-f0-9]{64})/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function findDuplicatePin(
+  existingPins: Pin[],
+  excludePinId: string | undefined,
+  fileHash: string | null,
+  file: File
+): Pin | null {
+  const normHash = fileHash?.toLowerCase() || null;
+  for (const p of existingPins) {
+    if (excludePinId && p.id === excludePinId) continue;
+    if (normHash) {
+      const urls = [p.imageUrl, ...(p.galleryUrls || [])];
+      if (urls.some((u) => extractMediaHashFromUrl(u) === normHash)) {
+        return p;
+      }
+    }
+    const infos = [p.fileInfo, ...(p.galleryFileInfo || [])].filter(Boolean) as FileInfo[];
+    if (
+      file.name &&
+      file.size > 0 &&
+      infos.some((info) => info.fileName === file.name && info.fileSizeBytes === file.size)
+    ) {
+      return p;
+    }
+  }
+  return null;
+}
+
 interface CreatePinViewProps {
   boards: Board[];
   categories?: string[];
+  existingPins?: Pin[];
   profile: UserProfile;
   initialPin?: Pin | null;
   serverUploadEnabled?: boolean;
   onPublishPin: (pin: Pin, boardId?: string) => void;
   onUpdatePin?: (pin: Pin, boardId?: string) => void;
+  onOpenPin?: (pinId: string) => void;
   onCancel?: () => void;
   onRequestCreateBoard: () => void;
   onRequestManageCategories?: () => void;
@@ -86,11 +135,13 @@ function titleFromFilename(name: string): string {
 export function CreatePinView({
   boards,
   categories = DEFAULT_CATEGORIES,
+  existingPins = [],
   profile,
   initialPin,
   serverUploadEnabled = false,
   onPublishPin,
   onUpdatePin,
+  onOpenPin,
   onCancel,
   onRequestCreateBoard,
   onRequestManageCategories,
@@ -191,8 +242,9 @@ export function CreatePinView({
 
   const [showRawPreview, setShowRawPreview] = useState(false);
   const [parseStatus, setParseStatus] = useState<{
-    kind: 'success' | 'info';
+    kind: 'success' | 'info' | 'warning';
     text: string;
+    duplicatePin?: Pin;
   } | null>(null);
   const [errors, setErrors] = useState<{ title?: string; media?: string; sourceUrl?: string }>({});
   const [dragActive, setDragActive] = useState(false);
@@ -436,9 +488,38 @@ export function CreatePinView({
       const currentSnapshot = hadExisting ? buildCurrentFormMeta() : null;
       const addedItems: DraftGalleryItem[] = [];
       let detectedCount = 0;
+      let firstDuplicatePin: Pin | null = null;
+      let duplicateCount = 0;
 
       for (let i = 0; i < imageFiles.length; i++) {
         const file = imageFiles[i];
+        const fileHash = await computeFileSha256Hex(file);
+
+        // 1. Block images already present in the Vault
+        const dupInVault = findDuplicatePin(existingPins, initialPin?.id, fileHash, file);
+        if (dupInVault) {
+          duplicateCount++;
+          if (!firstDuplicatePin) firstDuplicatePin = dupInVault;
+          continue;
+        }
+
+        // 2. Block images already added to this draft gallery
+        const dupInDraft =
+          galleryItems.some(
+            (g) =>
+              (fileHash && g.sha256 === fileHash) ||
+              (file.name && g.fileInfo?.fileName === file.name && g.fileInfo?.fileSizeBytes === file.size)
+          ) ||
+          addedItems.some(
+            (g) =>
+              (fileHash && g.sha256 === fileHash) ||
+              (file.name && g.fileInfo?.fileName === file.name && g.fileInfo?.fileSizeBytes === file.size)
+          );
+        if (dupInDraft) {
+          duplicateCount++;
+          continue;
+        }
+
         const meta = await parseImageFile(file);
         const imgData = await readImageData(file);
 
@@ -458,6 +539,7 @@ export function CreatePinView({
         addedItems.push({
           url: imgData.url,
           rawFile: file,
+          sha256: fileHash || undefined,
           fileInfo: nextInfo,
           positivePrompt: meta.positivePrompt,
           negativePrompt: meta.negativePrompt,
@@ -466,11 +548,29 @@ export function CreatePinView({
         });
 
         // Update cover aspect ratio when first image of an empty post is uploaded
-        if (!hadExisting && i === 0 && imgData.width && imgData.height) {
+        if (!hadExisting && addedItems.length === 1 && imgData.width && imgData.height) {
           const ratio = Math.min(1.6, Math.max(0.5, imgData.width / imgData.height));
           setAspectRatio(Number(ratio.toFixed(3)));
         }
       }
+
+      if (addedItems.length === 0 && duplicateCount > 0) {
+        const msg = firstDuplicatePin
+          ? `Image already exists in your vault ("${firstDuplicatePin.title}"). Duplicate upload skipped.`
+          : 'Duplicate image already in this draft — skipped.';
+        setErrors((prev) => ({ ...prev, media: msg }));
+        setParseStatus({
+          kind: 'warning',
+          text: msg,
+          duplicatePin: firstDuplicatePin || undefined,
+        });
+        return;
+      }
+
+      const dupSuffix =
+        duplicateCount > 0
+          ? ` (${duplicateCount} duplicate image${duplicateCount > 1 ? 's' : ''} skipped)`
+          : '';
 
       if (detectedCount > 0) {
         setItemType('comfyui');
@@ -486,19 +586,28 @@ export function CreatePinView({
         setParseStatus({
           kind: 'success',
           text:
-            imageFiles.length > 1
-              ? `ComfyUI metadata parsed from ${detectedCount} / ${imageFiles.length} images — click any thumbnail to view or edit its own prompt & seed.`
+            (addedItems.length > 1
+              ? `ComfyUI metadata parsed from ${detectedCount} / ${addedItems.length} images — click any thumbnail to view or edit its own prompt & seed.`
               : addedItems[0].metaDetected
                 ? `ComfyUI metadata detected — ${addedItems[0].comfy?.nodeCount ?? 0} nodes${addedItems[0].comfy?.model ? ` · ${addedItems[0].comfy.model}` : ''}${addedItems[0].positivePrompt ? ' · Prompt' : ''}${addedItems[0].comfy?.seed ? ` · Seed ${addedItems[0].comfy.seed}` : ''}`
-                : `Metadata detected on ${detectedCount} new image.`,
+                : `Metadata detected on ${detectedCount} new image.`) + dupSuffix,
+          duplicatePin: firstDuplicatePin || undefined,
         });
       } else if (!hadExisting) {
         setParseStatus({
-          kind: 'info',
+          kind: duplicateCount > 0 ? 'warning' : 'info',
           text:
-            imageFiles.length > 1
-              ? `Added ${imageFiles.length} images. No embedded ComfyUI metadata found — fill details manually or import a .json workflow.`
-              : 'No embedded metadata found. You can fill details manually or import a ComfyUI .json file.',
+            (addedItems.length > 1
+              ? `Added ${addedItems.length} images. No embedded ComfyUI metadata found — fill details manually or import a .json workflow.`
+              : 'No embedded metadata found. You can fill details manually or import a ComfyUI .json file.') +
+            dupSuffix,
+          duplicatePin: firstDuplicatePin || undefined,
+        });
+      } else if (duplicateCount > 0) {
+        setParseStatus({
+          kind: 'warning',
+          text: `Added ${addedItems.length} image(s).${dupSuffix}`,
+          duplicatePin: firstDuplicatePin || undefined,
         });
       }
 
@@ -522,12 +631,12 @@ export function CreatePinView({
         setMediaMode('upload');
         setErrors((prev) => ({ ...prev, media: undefined }));
 
-        if (!title.trim() && imageFiles[0].name && !imageFiles[0].name.startsWith('image.')) {
-          setTitle(titleFromFilename(imageFiles[0].name));
+        if (!title.trim() && addedItems[0]?.fileInfo?.fileName && !addedItems[0].fileInfo.fileName.startsWith('image.')) {
+          setTitle(titleFromFilename(addedItems[0].fileInfo.fileName));
         }
       }
     },
-    [applyComfyParsed, buildCurrentFormMeta, galleryItems.length, safeActiveIdx, title]
+    [applyComfyParsed, buildCurrentFormMeta, existingPins, galleryItems, initialPin?.id, safeActiveIdx, title]
   );
 
   const handleAddImageUrl = () => {
@@ -1027,18 +1136,35 @@ export function CreatePinView({
       {/* Auto-parse status banner */}
       {parseStatus && (
         <div
-          className={`mb-6 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
+          className={`mb-6 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
             parseStatus.kind === 'success'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-[#E5E5E5] bg-[#F8F8F8] text-[#444444]'
+              : parseStatus.kind === 'warning'
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-[#E5E5E5] bg-[#F8F8F8] text-[#444444]'
           }`}
         >
-          {parseStatus.kind === 'success' ? (
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          ) : (
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#666666]" />
+          <div className="flex items-start gap-2.5">
+            {parseStatus.kind === 'success' ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            ) : (
+              <Info
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  parseStatus.kind === 'warning' ? 'text-amber-700' : 'text-[#666666]'
+                }`}
+              />
+            )}
+            <span className="font-medium leading-snug">{parseStatus.text}</span>
+          </div>
+          {parseStatus.duplicatePin && onOpenPin && (
+            <button
+              type="button"
+              onClick={() => onOpenPin(parseStatus.duplicatePin!.id)}
+              className="shrink-0 rounded-full bg-[#111111] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#333333]"
+            >
+              Open existing pin
+            </button>
           )}
-          <span className="font-medium leading-snug">{parseStatus.text}</span>
         </div>
       )}
 
