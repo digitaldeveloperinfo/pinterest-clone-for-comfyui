@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ImageOff } from 'lucide-react';
+import { resolveDisplayUrl } from '../utils/apiClient';
 import type { ArtworkVariant, Pin } from '../types';
 
 const loadedSrcCache = new Set<string>();
@@ -479,28 +480,30 @@ export function ArtworkCard({
   const sizeStyle = fill ? undefined : { aspectRatio: String(pin.aspectRatio) };
   const sizeClass = fill ? 'h-full w-full' : 'w-full';
 
-  if (pin.imageUrl && !imgError) {
+  const displayUrl = resolveDisplayUrl(pin.imageUrl);
+
+  if (displayUrl && !imgError) {
     return (
       <div
         className={`relative overflow-hidden bg-[#F1F1F1] ${sizeClass} ${className}`}
         style={sizeStyle}
       >
         {!loaded && (
-          <div className="absolute inset-0 bg-[#EFEFEF]" aria-hidden="true" />
+          <div className="absolute inset-0 bg-[#EFEFEF] animate-pulse" aria-hidden="true" />
         )}
         <img
-          src={pin.imageUrl}
+          src={displayUrl}
           alt={pin.title}
           loading={priority ? 'eager' : 'lazy'}
           referrerPolicy="no-referrer"
           ref={(el) => {
             if (el?.complete && el.naturalWidth > 0) {
-              loadedSrcCache.add(pin.imageUrl!);
+              loadedSrcCache.add(displayUrl);
               if (!loaded) setLoaded(true);
             }
           }}
           onLoad={() => {
-            if (pin.imageUrl) loadedSrcCache.add(pin.imageUrl);
+            loadedSrcCache.add(displayUrl);
             setLoaded(true);
           }}
           onError={() => setImgError(true)}

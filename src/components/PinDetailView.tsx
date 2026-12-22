@@ -12,6 +12,8 @@ import {
   ExternalLink,
   FileText,
   Heart,
+  ImageOff,
+  Loader2,
   Maximize2,
   MoreHorizontal,
   Pencil,
@@ -24,7 +26,7 @@ import { ArtworkCard } from './ArtworkCard';
 import { MasonryGrid } from './MasonryGrid';
 import { getPinImages, getRelatedPins } from '../utils/storeLogic';
 import { formatFileSize, formatPinAsObsidianMd } from '../utils/comfyParser';
-import { fetchDecryptedRaw } from '../utils/apiClient';
+import { fetchDecryptedRaw, resolveDisplayUrl } from '../utils/apiClient';
 import { triggerFileDownload } from '../utils/indexedDb';
 import type { Board, GridDensity, Pin, UserProfile } from '../types';
 
@@ -88,11 +90,15 @@ export function PinDetailView({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [imgLoading, setImgLoading] = useState(true);
+  const [imgError, setImgError] = useState(false);
+  const [imgRetryKey, setImgRetryKey] = useState(0);
   const moreRef = useRef<HTMLDivElement>(null);
 
   const images = getPinImages(pin);
   const safeImageIdx = Math.min(activeImageIdx, Math.max(0, images.length - 1));
   const activeImageUrl = images[safeImageIdx] || pin.imageUrl;
+  const activeDisplayUrl = resolveDisplayUrl(activeImageUrl);
   const activeSlideMeta = pin.galleryMeta?.[safeImageIdx];
   const hasOwnSlideMeta = Boolean(
     activeSlideMeta &&
@@ -116,6 +122,11 @@ export function PinDetailView({
   const isSaved = savedBoards.length > 0;
   const primarySavedBoard = savedBoards[0];
   const relatedPins = getRelatedPins(allPins, pin, 12);
+
+  useEffect(() => {
+    setImgError(false);
+    setImgLoading(!activeDisplayUrl?.startsWith('data:'));
+  }, [activeDisplayUrl, imgRetryKey]);
 
   useEffect(() => {
     setCommentText('');
@@ -365,14 +376,63 @@ export function PinDetailView({
                 aria-label={`View full size: ${pin.title}`}
                 className="flex w-full items-center justify-center overflow-hidden rounded-[16px]"
               >
-                {activeImageUrl ? (
-                  <img
-                    src={activeImageUrl}
-                    alt={`${pin.title}${images.length > 1 ? ` — ${safeImageIdx + 1}/${images.length}` : ''}`}
-                    className={`w-auto max-w-full rounded-[16px] object-contain ${
-                      images.length > 1 ? 'max-h-[calc(100vh-265px)]' : 'max-h-[calc(100vh-190px)]'
+                {activeDisplayUrl ? (
+                  <div
+                    className={`relative flex w-full items-center justify-center overflow-hidden rounded-[16px] ${
+                      imgLoading || imgError ? 'min-h-[320px] bg-[#EAEAEA]' : ''
                     }`}
-                  />
+                    style={
+                      imgLoading || imgError
+                        ? { aspectRatio: String(Math.max(0.55, Math.min(1.6, pin.aspectRatio || 0.75))) }
+                        : undefined
+                    }
+                  >
+                    {imgLoading && !imgError && (
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs font-medium text-[#5F5F5F]">
+                        <Loader2 className="h-6 w-6 animate-spin text-[#111111]" />
+                        <span>Loading image...</span>
+                      </div>
+                    )}
+                    {imgError ? (
+                      <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-[#5F5F5F]">
+                        <ImageOff className="h-7 w-7 text-[#888888]" />
+                        <p className="text-xs font-medium">Could not load image from server / B2</p>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setImgError(false);
+                            setImgLoading(true);
+                            setImgRetryKey((k) => k + 1);
+                          }}
+                          className="rounded-full bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#333333]"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : (
+                      <img
+                        key={`${activeDisplayUrl}_${imgRetryKey}`}
+                        src={activeDisplayUrl}
+                        alt={`${pin.title}${images.length > 1 ? ` — ${safeImageIdx + 1}/${images.length}` : ''}`}
+                        ref={(el) => {
+                          if (el?.complete && el.naturalWidth > 0 && imgLoading) {
+                            setImgLoading(false);
+                          }
+                        }}
+                        onLoad={() => setImgLoading(false)}
+                        onError={() => {
+                          setImgLoading(false);
+                          setImgError(true);
+                        }}
+                        className={`w-auto max-w-full rounded-[16px] object-contain transition-opacity duration-200 ${
+                          imgLoading ? 'opacity-0' : 'opacity-100'
+                        } ${
+                          images.length > 1 ? 'max-h-[calc(100vh-265px)]' : 'max-h-[calc(100vh-190px)]'
+                        }`}
+                      />
+                    )}
+                  </div>
                 ) : (
                   <div className="w-full">
                     <ArtworkCard pin={pin} priority />
@@ -434,7 +494,7 @@ export function PinDetailView({
                     }`}
                   >
                     <img
-                      src={url}
+                      src={resolveDisplayUrl(url) || url}
                       alt={`Thumbnail ${idx + 1}`}
                       className="h-full w-full object-cover"
                     />
@@ -1153,9 +1213,9 @@ export function PinDetailView({
             onClick={(e) => e.stopPropagation()}
             className="max-h-[92vh] max-w-[92vw] overflow-hidden rounded-[18px]"
           >
-            {activeImageUrl ? (
+            {activeDisplayUrl ? (
               <img
-                src={activeImageUrl}
+                src={activeDisplayUrl}
                 alt={`${pin.title}${images.length > 1 ? ` — ${safeImageIdx + 1}/${images.length}` : ''}`}
                 className="max-h-[92vh] max-w-[92vw] object-contain"
               />

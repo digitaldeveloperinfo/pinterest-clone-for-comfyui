@@ -122,7 +122,21 @@ export interface UploadedMediaResult {
 export interface UploadProgressEvent {
   loaded: number;
   total: number;
-  phase: 'uploading' | 'encrypting';
+  phase: 'uploading' | 'encrypting' | 'b2-uploading' | 'done';
+  percent: number; // True end-to-end 0..100: 0-45% browser->server, 45-50% encrypt, 50-100% server->B2
+}
+
+// Instant in-memory preview cache so freshly uploaded images appear at 0ms without re-downloading from B2
+const localPreviewCache = new Map<string, string>();
+
+export function rememberPreviewUrl(serverUrl: string, localDataUrl: string): void {
+  if (!serverUrl || !localDataUrl) return;
+  localPreviewCache.set(serverUrl, localDataUrl);
+}
+
+export function resolveDisplayUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  return localPreviewCache.get(url) || url;
 }
 
 export function dataUrlToBlob(dataUrl: string): Blob {
@@ -138,8 +152,11 @@ export function dataUrlToBlob(dataUrl: string): Blob {
 }
 
 /**
- * Uploads a single image file via multipart/form-data using XMLHttpRequest
- * so we get EXACT real-time byte-level upload progress (not fake animation).
+ * Uploads a single image file via multipart/form-data using XMLHttpRequest + Server-Sent Events
+ * for TRUE end-to-end real-time byte progress:
+ *   - 0% -> 45%   : Browser -> Express VPS (xhr.upload.onprogress)
+ *   - 45% -> 50%  : Server AES-256-GCM encryption
+ *   - 50% -> 100% : Express VPS -> Backblaze B2 (SSE stream bytes)
  */
 export function uploadMediaFileWithProgress(
   fileOrBlob: Blob,
@@ -147,36 +164,97 @@ export function uploadMediaFileWithProgress(
   onProgress: (evt: UploadProgressEvent) => void
 ): Promise<UploadedMediaResult> {
   return new Promise((resolve, reject) => {
+    const uploadId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const token = getSavedApiToken();
+    const sseUrl = token
+      ? `/api/media/upload-progress/${encodeURIComponent(uploadId)}?token=${encodeURIComponent(token)}`
+      : `/api/media/upload-progress/${encodeURIComponent(uploadId)}`;
+
+    let eventSource: EventSource | null = null;
+    try {
+      eventSource = new EventSource(sseUrl);
+      eventSource.onmessage = (msg) => {
+        try {
+          const data = JSON.parse(msg.data) as {
+            phase?: string;
+            loaded?: number;
+            total?: number;
+          };
+          if (data.phase === 'encrypting') {
+            onProgress({
+              loaded: 0,
+              total: fileOrBlob.size,
+              phase: 'encrypting',
+              percent: 48,
+            });
+          } else if (data.phase === 'b2-uploading' && data.total && data.total > 0) {
+            const loaded = Math.min(data.loaded || 0, data.total);
+            const b2Pct = Math.round(50 + (loaded / data.total) * 50);
+            onProgress({
+              loaded,
+              total: data.total,
+              phase: 'b2-uploading',
+              percent: Math.min(99, b2Pct),
+            });
+          } else if (data.phase === 'done') {
+            onProgress({
+              loaded: fileOrBlob.size,
+              total: fileOrBlob.size,
+              phase: 'done',
+              percent: 100,
+            });
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      };
+    } catch {
+      // SSE optional fallback
+    }
+
+    const cleanup = () => {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+    };
+
     const xhr = new XMLHttpRequest();
     const formData = new FormData();
     formData.append('files', fileOrBlob, fileName);
 
-    xhr.open('POST', '/api/media/upload', true);
-    const token = getSavedApiToken();
+    xhr.open('POST', `/api/media/upload?uploadId=${encodeURIComponent(uploadId)}`, true);
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     }
 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && e.total > 0) {
+        const netPct = Math.round((e.loaded / e.total) * 45);
         onProgress({
           loaded: e.loaded,
           total: e.total,
           phase: e.loaded >= e.total ? 'encrypting' : 'uploading',
+          percent: Math.min(45, netPct),
         });
       }
     };
 
     xhr.upload.onload = () => {
-      // Network transfer to VPS finished; server is now encrypting AES-256-GCM & pushing to B2
       onProgress({
         loaded: fileOrBlob.size,
         total: fileOrBlob.size,
         phase: 'encrypting',
+        percent: 46,
       });
     };
 
     xhr.onload = () => {
+      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           const parsed = JSON.parse(xhr.responseText) as { files?: UploadedMediaResult[] };
@@ -205,8 +283,14 @@ export function uploadMediaFileWithProgress(
       }
     };
 
-    xhr.onerror = () => reject(new Error('Network error during upload.'));
-    xhr.onabort = () => reject(new Error('Upload cancelled.'));
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error('Network error during upload.'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new Error('Upload cancelled.'));
+    };
 
     xhr.send(formData);
   });

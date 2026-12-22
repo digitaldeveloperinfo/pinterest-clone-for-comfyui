@@ -323,11 +323,41 @@ app.put('/api/state', requireAuth, async (req, res) => {
   }
 });
 
+// In-memory SSE clients for real-time Server -> Backblaze B2 upload progress
+const uploadProgressClients = new Map<string, Response>();
+
+function emitUploadProgress(uploadId: string | undefined, payload: Record<string, unknown>) {
+  if (!uploadId) return;
+  const client = uploadProgressClients.get(uploadId);
+  if (!client || client.writableEnded) return;
+  client.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+app.get('/api/media/upload-progress/:uploadId', requireAuth, (req, res) => {
+  const uploadId = String(req.params.uploadId || '').trim();
+  if (!uploadId) {
+    res.status(400).end();
+    return;
+  }
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  uploadProgressClients.set(uploadId, res);
+
+  res.write(`data: ${JSON.stringify({ phase: 'connected' })}\n\n`);
+
+  req.on('close', () => {
+    uploadProgressClients.delete(uploadId);
+  });
+});
+
 app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req, res) => {
   if (!storage) {
     res.status(503).json({ error: 'Backblaze B2 S3 storage is not configured.' });
     return;
   }
+  const uploadId = typeof req.query.uploadId === 'string' ? req.query.uploadId.trim() : '';
   try {
     const files = (req.files as Express.Multer.File[] | undefined) || [];
     const results = [];
@@ -337,7 +367,37 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
       const mimeType = file.mimetype || 'application/octet-stream';
       const ext = safeExtFromMime(mimeType);
       const key = `media/${year}/${crypto.randomUUID()}.${ext}.enc`;
-      const uploaded = await storage.uploadEncrypted(key, file.buffer, mimeType);
+
+      emitUploadProgress(uploadId, {
+        phase: 'encrypting',
+        loaded: 0,
+        total: file.buffer.length,
+      });
+
+      let lastEmit = 0;
+      const uploaded = await storage.uploadEncrypted(
+        key,
+        file.buffer,
+        mimeType,
+        (loaded, total) => {
+          const now = Date.now();
+          if (now - lastEmit >= 120 || loaded >= total) {
+            lastEmit = now;
+            emitUploadProgress(uploadId, {
+              phase: 'b2-uploading',
+              loaded,
+              total,
+            });
+          }
+        }
+      );
+
+      emitUploadProgress(uploadId, {
+        phase: 'done',
+        loaded: uploaded.encryptedSizeBytes,
+        total: uploaded.encryptedSizeBytes,
+      });
+
       results.push({
         key: uploaded.key,
         url: makeMediaUrl(uploaded.key),
@@ -350,6 +410,10 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
     res.json({ files: results });
   } catch (err) {
     console.error('[POST /api/media/upload]', err);
+    emitUploadProgress(uploadId, {
+      phase: 'error',
+      error: err instanceof Error ? err.message : 'Backblaze B2 upload failed.',
+    });
     res.status(500).json({ error: 'Failed to encrypt & upload file(s) to B2.' });
   }
 });

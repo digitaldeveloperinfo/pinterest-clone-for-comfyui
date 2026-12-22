@@ -33,7 +33,11 @@ import {
   parseComfyJsonText,
   parseImageFile,
 } from '../utils/comfyParser';
-import { dataUrlToBlob, uploadMediaFileWithProgress } from '../utils/apiClient';
+import {
+  dataUrlToBlob,
+  rememberPreviewUrl,
+  uploadMediaFileWithProgress,
+} from '../utils/apiClient';
 import type {
   Board,
   ComfyMetadata,
@@ -194,7 +198,7 @@ export function CreatePinView({
   const [uploadState, setUploadState] = useState<{
     active: boolean;
     percent: number;
-    phase: 'uploading' | 'encrypting' | 'saving' | 'error';
+    phase: 'uploading' | 'encrypting' | 'b2-uploading' | 'saving' | 'error';
     label: string;
     detail: string;
     error?: string;
@@ -733,28 +737,41 @@ export function CreatePinView({
             entry.blob,
             entry.name,
             (evt) => {
-              const overallLoaded = completedBytes + Math.min(evt.loaded, entry.size);
-              const pct =
-                totalBytes > 0 ? Math.min(100, Math.round((overallLoaded / totalBytes) * 100)) : 0;
+              const fileWeight = entry.size / Math.max(1, totalBytes);
+              const basePct = (completedBytes / Math.max(1, totalBytes)) * 100;
+              const pct = Math.min(99, Math.round(basePct + evt.percent * fileWeight));
               const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-              const speedBytesPerSec = overallLoaded / elapsedSec;
+              const speedBytesPerSec = evt.loaded / elapsedSec;
               const speedLabel = `${(speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+
+              let label = `Uploading ${step + 1}/${prepared.length} to server...`;
+              let detail = `${formatFileSize(evt.loaded)} / ${formatFileSize(evt.total)} · ${speedLabel}`;
+              if (evt.phase === 'encrypting') {
+                label = `Encrypting (AES-256-GCM) image ${step + 1}/${prepared.length}...`;
+                detail = `${formatFileSize(entry.size)} preparing encrypted stream`;
+              } else if (evt.phase === 'b2-uploading') {
+                label = `Uploading ${step + 1}/${prepared.length} to Backblaze B2...`;
+                detail = `${formatFileSize(evt.loaded)} / ${formatFileSize(evt.total)} encrypted bytes sent`;
+              } else if (evt.phase === 'done') {
+                label = `Uploaded ${step + 1}/${prepared.length} to Backblaze B2`;
+                detail = `${formatFileSize(entry.size)} verified & encrypted`;
+              }
 
               setUploadState({
                 active: true,
                 percent: pct,
-                phase: evt.phase,
-                label:
-                  evt.phase === 'encrypting'
-                    ? `Encrypting (AES-256-GCM) & saving image ${step + 1} / ${prepared.length} to Backblaze B2...`
-                    : `Uploading image ${step + 1} / ${prepared.length} (${entry.name})`,
-                detail:
-                  evt.phase === 'encrypting'
-                    ? `${formatFileSize(overallLoaded)} / ${formatFileSize(totalBytes)} sent · waiting for B2 confirmation`
-                    : `${formatFileSize(overallLoaded)} / ${formatFileSize(totalBytes)} · ${speedLabel}`,
+                phase: evt.phase === 'done' ? 'saving' : evt.phase,
+                label,
+                detail,
               });
             }
           );
+
+          // Cache local preview URL so PinDetailView displays instantaneously at 0ms!
+          const localPreview = syncedGallery[entry.idx]?.url;
+          if (localPreview && localPreview.startsWith('data:')) {
+            rememberPreviewUrl(uploaded.url, localPreview);
+          }
 
           finalUrls[entry.idx] = uploaded.url;
           completedBytes += entry.size;
@@ -882,10 +899,12 @@ export function CreatePinView({
               <Loader2 className="h-4 w-4 animate-spin" />
               <span className="tabular-nums">
                 {uploadState.phase === 'encrypting'
-                  ? 'Encrypting...'
-                  : uploadState.phase === 'saving'
-                    ? 'Saving...'
-                    : `Uploading ${uploadState.percent}%`}
+                  ? `Encrypting ${uploadState.percent}%`
+                  : uploadState.phase === 'b2-uploading'
+                    ? `B2 ${uploadState.percent}%`
+                    : uploadState.phase === 'saving'
+                      ? 'Saving...'
+                      : `Uploading ${uploadState.percent}%`}
               </span>
             </>
           ) : (

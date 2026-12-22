@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -95,20 +96,46 @@ export class EncryptedS3Storage {
 
   /**
    * Encrypts bytes in memory using AES-256-GCM before uploading to Backblaze B2.
+   * When onUploadProgress is passed, streams encrypted bytes in 64KB chunks so the
+   * caller receives real-time Server -> Backblaze B2 byte progress.
    */
   async uploadEncrypted(
     relativeKey: string,
     plainBuffer: Buffer,
-    originalContentType: string
+    originalContentType: string,
+    onUploadProgress?: (loaded: number, total: number) => void
   ): Promise<{ key: string; encryptedSizeBytes: number; originalSizeBytes: number }> {
     const fullKey = this.toFullKey(relativeKey);
     const encrypted = encryptBuffer(plainBuffer, this.encryptionKey);
+    const total = encrypted.length;
+
+    let body: Buffer | Readable = encrypted;
+    if (onUploadProgress) {
+      let sent = 0;
+      let offset = 0;
+      const chunkSize = 64 * 1024;
+      body = new Readable({
+        read() {
+          if (offset >= total) {
+            this.push(null);
+            return;
+          }
+          const end = Math.min(offset + chunkSize, total);
+          const chunk = encrypted.subarray(offset, end);
+          offset = end;
+          sent += chunk.length;
+          onUploadProgress(sent, total);
+          this.push(chunk);
+        },
+      });
+    }
 
     await this.client.send(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: fullKey,
-        Body: encrypted,
+        Body: body,
+        ContentLength: total,
         ContentType: 'application/octet-stream',
         Metadata: {
           'orig-type': originalContentType,
@@ -120,7 +147,7 @@ export class EncryptedS3Storage {
 
     return {
       key: this.toRelativeKey(fullKey),
-      encryptedSizeBytes: encrypted.length,
+      encryptedSizeBytes: total,
       originalSizeBytes: plainBuffer.length,
     };
   }
