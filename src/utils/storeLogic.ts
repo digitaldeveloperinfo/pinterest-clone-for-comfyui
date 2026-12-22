@@ -436,10 +436,37 @@ export function validatePinDraft(draft: {
   return errors;
 }
 
-export function extractDomain(url?: string): string | undefined {
-  if (!url?.trim()) return undefined;
+export function sanitizeExternalUrl(url?: string): string | undefined {
+  const trimmed = url?.trim();
+  if (!trimmed) return undefined;
   try {
-    return new URL(url.trim()).hostname.replace(/^www\./, '');
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function sanitizeMediaUrl(url?: string): string | undefined {
+  const trimmed = url?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/api/media?') || trimmed.startsWith('/src/assets/')) {
+    return trimmed;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  return sanitizeExternalUrl(trimmed);
+}
+
+export function extractDomain(url?: string): string | undefined {
+  const safe = sanitizeExternalUrl(url);
+  if (!safe) return undefined;
+  try {
+    return new URL(safe).hostname.replace(/^www\./, '');
   } catch {
     return undefined;
   }

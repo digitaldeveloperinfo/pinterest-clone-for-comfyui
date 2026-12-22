@@ -57,12 +57,39 @@ export async function checkServerHealth(): Promise<ServerHealth | null> {
 }
 
 export async function fetchServerState(): Promise<AppState | null> {
+  const res = await fetchServerStateResult();
+  return res.ok ? res.state : null;
+}
+
+export async function fetchServerStateResult(): Promise<
+  { ok: true; state: AppState } | { ok: false; status: number }
+> {
   try {
-    const res = await fetch('/api/state', { headers: authHeaders() });
-    if (!res.ok) return null;
-    return (await res.json()) as AppState;
+    const res = await fetch('/api/state', {
+      headers: authHeaders(),
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    const state = (await res.json()) as AppState;
+    return { ok: true, state };
   } catch {
-    return null;
+    return { ok: false, status: 0 };
+  }
+}
+
+export async function loginWithVaultToken(token: string): Promise<boolean> {
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ token: token.trim() }),
+    });
+    if (!res.ok) return false;
+    setSavedApiToken(token.trim());
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -214,9 +241,7 @@ export function uploadMediaFileWithProgress(
         : `up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     const token = getSavedApiToken();
-    const sseUrl = token
-      ? `/api/media/upload-progress/${encodeURIComponent(uploadId)}?token=${encodeURIComponent(token)}`
-      : `/api/media/upload-progress/${encodeURIComponent(uploadId)}`;
+    const sseUrl = `/api/media/upload-progress/${encodeURIComponent(uploadId)}`;
 
     let eventSource: EventSource | null = null;
     try {

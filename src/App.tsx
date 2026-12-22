@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Cpu, Heart, Pencil, Plus, SearchX, Sparkles } from 'lucide-react';
+import { Cpu, Heart, Lock, Pencil, Plus, SearchX, Sparkles } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { MobileNavigation } from './components/MobileNavigation';
 import { Header } from './components/Header';
@@ -26,7 +26,8 @@ import {
 } from './utils/indexedDb';
 import {
   checkServerHealth,
-  fetchServerState,
+  fetchServerStateResult,
+  loginWithVaultToken,
   saveServerState,
   type ServerHealth,
 } from './utils/apiClient';
@@ -40,6 +41,8 @@ import {
   moveCategoryInList,
   removePinFromAllBoards,
   renameCategoryInData,
+  sanitizeExternalUrl,
+  sanitizeMediaUrl,
   togglePinInBoard,
   updatePinInList,
   updateRecentSearches,
@@ -67,6 +70,10 @@ export default function App() {
   const [hydrated, setHydrated] = useState(false);
   const [serverHealth, setServerHealth] = useState<ServerHealth | null>(null);
   const [serverLoadFailed, setServerLoadFailed] = useState(false);
+  const [authLocked, setAuthLocked] = useState(false);
+  const [unlockToken, setUnlockToken] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlockBusy, setUnlockBusy] = useState(false);
 
   const [activeView, setActiveView] = useState<AppView>('home');
   const [previousView, setPreviousView] = useState<AppView>('home');
@@ -108,26 +115,30 @@ export default function App() {
       if (!active) return;
       if (health) {
         setServerHealth(health);
-        const serverState = await fetchServerState();
+        const serverRes = await fetchServerStateResult();
         if (!active) return;
         skipNextSyncRef.current = true;
-        if (serverState && Array.isArray(serverState.pins) && Array.isArray(serverState.boards)) {
+        if (serverRes.ok && Array.isArray(serverRes.state.pins) && Array.isArray(serverRes.state.boards)) {
           setState({
             ...EMPTY_BOOT_STATE,
-            ...serverState,
+            ...serverRes.state,
             settings: {
               ...EMPTY_BOOT_STATE.settings,
-              ...(serverState.settings || {}),
+              ...(serverRes.state.settings || {}),
             },
             profile: {
               ...EMPTY_BOOT_STATE.profile,
-              ...(serverState.profile || {}),
+              ...(serverRes.state.profile || {}),
             },
           });
           setServerLoadFailed(false);
+          setAuthLocked(false);
         } else {
           // Never overwrite the real SQLite DB with empty/dummy state if loading failed!
           setServerLoadFailed(true);
+          if (!serverRes.ok && serverRes.status === 401) {
+            setAuthLocked(true);
+          }
         }
         setHydrated(true);
         return;
@@ -602,9 +613,22 @@ export default function App() {
             showToast('Invalid backup JSON file');
             return;
           }
+          const sanitizedPins: Pin[] = parsed.pins.map((p) => ({
+            ...p,
+            sourceUrl: sanitizeExternalUrl(p.sourceUrl),
+            imageUrl: sanitizeMediaUrl(p.imageUrl),
+            thumbnailUrl: sanitizeMediaUrl(p.thumbnailUrl),
+            galleryUrls: p.galleryUrls
+              ?.map((u) => sanitizeMediaUrl(u))
+              .filter((u): u is string => Boolean(u)),
+            galleryThumbUrls: p.galleryThumbUrls
+              ?.map((u) => sanitizeMediaUrl(u))
+              .filter((u): u is string => Boolean(u)),
+          }));
           setState({
             ...INITIAL_STATE,
             ...parsed,
+            pins: sanitizedPins,
             settings: {
               ...INITIAL_STATE.settings,
               ...(parsed.settings || {}),
@@ -1070,11 +1094,13 @@ export default function App() {
               key={editingPin?.id || 'new'}
               boards={state.boards}
               categories={categories}
+              existingPins={state.pins}
               profile={state.profile}
               initialPin={editingPin}
               serverUploadEnabled={serverHealth?.mode === 's3-sqlite'}
               onPublishPin={handlePublishPin}
               onUpdatePin={handleUpdatePin}
+              onOpenPin={handleOpenPin}
               onCancel={
                 editingPin
                   ? () => {
@@ -1221,6 +1247,94 @@ export default function App() {
           onAction={toast.onAction}
           onDismiss={() => setToast(null)}
         />
+      )}
+
+      {/* Vault Token Unlock Prompt when VAULT_API_TOKEN is enabled on the server */}
+      {authLocked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Unlock PinVault"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!unlockToken.trim() || unlockBusy) return;
+              setUnlockBusy(true);
+              setUnlockError(null);
+              const ok = await loginWithVaultToken(unlockToken);
+              if (!ok) {
+                setUnlockBusy(false);
+                setUnlockError('Invalid API token. Check VAULT_API_TOKEN in .env.');
+                return;
+              }
+              const res = await fetchServerStateResult();
+              setUnlockBusy(false);
+              if (res.ok && Array.isArray(res.state.pins)) {
+                skipNextSyncRef.current = true;
+                setState({
+                  ...EMPTY_BOOT_STATE,
+                  ...res.state,
+                  settings: {
+                    ...EMPTY_BOOT_STATE.settings,
+                    ...(res.state.settings || {}),
+                  },
+                  profile: {
+                    ...EMPTY_BOOT_STATE.profile,
+                    ...(res.state.profile || {}),
+                  },
+                });
+                setServerLoadFailed(false);
+                setAuthLocked(false);
+                setUnlockToken('');
+              } else {
+                setUnlockError('Authenticated, but failed to load vault state.');
+              }
+            }}
+            className="w-full max-w-[400px] rounded-[28px] border border-[#E5E5E5] bg-white p-6 shadow-[0_16px_48px_rgba(0,0,0,0.28)]"
+          >
+            <div className="mb-4 flex items-center gap-3">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#111111] text-white">
+                <Lock className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-lg font-bold text-[#111111]">Unlock PinVault</h2>
+                <p className="text-xs text-[#5F5F5F]">
+                  Enter <code className="font-mono">VAULT_API_TOKEN</code> to access your server vault.
+                </p>
+              </div>
+            </div>
+
+            <label htmlFor="vault-unlock-token" className="sr-only">
+              Vault API Token
+            </label>
+            <input
+              id="vault-unlock-token"
+              type="password"
+              autoFocus
+              value={unlockToken}
+              onChange={(e) => {
+                setUnlockToken(e.target.value);
+                if (unlockError) setUnlockError(null);
+              }}
+              placeholder="Paste API token..."
+              className="w-full rounded-2xl border border-[#CDCDCD] px-4 py-3 text-sm text-[#111111] focus:border-[#111111] focus:outline-none"
+            />
+            {unlockError && (
+              <p role="alert" className="mt-2 text-xs font-medium text-[#B60000]">
+                {unlockError}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={!unlockToken.trim() || unlockBusy}
+              className="mt-4 w-full rounded-full bg-[#E60023] py-2.5 text-sm font-semibold text-white hover:bg-[#AD081B] disabled:opacity-50"
+            >
+              {unlockBusy ? 'Verifying...' : 'Unlock Vault'}
+            </button>
+          </form>
+        </div>
       )}
     </div>
   );

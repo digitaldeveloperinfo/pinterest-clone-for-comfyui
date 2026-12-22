@@ -7,9 +7,19 @@ import multer from 'multer';
 import { parseEncryptionKey } from './crypto.ts';
 import { VaultDatabase } from './db.ts';
 import { EncryptedS3Storage, loadS3Config } from './s3.ts';
+import {
+  SESSION_COOKIE_NAME,
+  createSessionCookieValue,
+  detectSafeImageMime,
+  isAllowedImageMime,
+  isRequestAuthorized,
+  safeTokenMatch,
+  sanitizeIncomingPin,
+} from './security.ts';
 import type { AppState, ComfyMetadata, Pin } from '../src/types.ts';
 
 const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST?.trim() || '127.0.0.1';
 const BACKUP_RETENTION_COUNT = Math.max(
   1,
   Math.min(20, Number(process.env.BACKUP_RETENTION_COUNT || 5))
@@ -173,14 +183,18 @@ async function offloadComfyRaw(comfy?: ComfyMetadata): Promise<ComfyMetadata | u
 async function offloadImageIfDataUrl(url?: string): Promise<string | undefined> {
   if (!url || !storage || !url.startsWith('data:')) return url;
   const parsed = parseDataUrl(url);
-  if (!parsed) return url;
-  const ext = safeExtFromMime(parsed.mimeType);
+  if (!parsed) return undefined;
+  const verifiedMime = detectSafeImageMime(parsed.buffer);
+  if (!verifiedMime) {
+    throw new Error('Blocked unsafe or unsupported image payload.');
+  }
+  const ext = safeExtFromMime(verifiedMime);
   const hash = sha256Hex(parsed.buffer);
   const key = `media/${hash}.${ext}.enc`;
 
   const alreadyExists = await storage.exists(key).catch(() => false);
   if (!alreadyExists) {
-    await storage.uploadEncrypted(key, parsed.buffer, parsed.mimeType);
+    await storage.uploadEncrypted(key, parsed.buffer, verifiedMime);
   }
   return makeMediaUrl(key);
 }
@@ -263,23 +277,54 @@ async function runScheduledBackup(reason: string): Promise<void> {
 }
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Global security headers on all responses
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+
 app.use(express.json({ limit: '60mb' }));
 
-// Optional bearer token middleware when VAULT_API_TOKEN is configured
+// Optional constant-time token + HttpOnly cookie auth middleware when VAULT_API_TOKEN is set
 function requireAuth(req: Request, res: Response, next: NextFunction): void {
-  if (!VAULT_API_TOKEN) {
-    next();
-    return;
-  }
-  const authHeader = req.headers.authorization || '';
-  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
-  if (bearer === VAULT_API_TOKEN || queryToken === VAULT_API_TOKEN) {
+  if (isRequestAuthorized(req, VAULT_API_TOKEN)) {
     next();
     return;
   }
   res.status(401).json({ error: 'Unauthorized' });
 }
+
+app.post('/api/auth/login', (req, res) => {
+  if (!VAULT_API_TOKEN) {
+    res.json({ ok: true, authRequired: false });
+    return;
+  }
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!safeTokenMatch(token, VAULT_API_TOKEN)) {
+    res.status(401).json({ error: 'Invalid API token' });
+    return;
+  }
+  const cookieVal = createSessionCookieValue(VAULT_API_TOKEN);
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie(SESSION_COOKIE_NAME, cookieVal, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: isHttps,
+    path: '/api',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+  res.json({ ok: true, authRequired: true });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.clearCookie(SESSION_COOKIE_NAME, { path: '/api' });
+  res.json({ ok: true });
+});
 
 // Memory-only multer (zero temp files on VPS disk!)
 const upload = multer({
@@ -321,10 +366,10 @@ app.put('/api/state', requireAuth, async (req, res) => {
 
     const previousState = vaultDb.loadState(EMPTY_FALLBACK_STATE);
 
-    // Offload any base64 images & raw ComfyUI workflow JSON blobs to encrypted Backblaze B2
+    // Sanitize URLs and offload any base64 images & raw ComfyUI workflow JSON blobs to encrypted Backblaze B2
     const cleanedPins: Pin[] = [];
     for (const pin of incoming.pins) {
-      cleanedPins.push(await offloadPinLargeAssets(pin));
+      cleanedPins.push(await offloadPinLargeAssets(sanitizeIncomingPin(pin)));
     }
 
     const nextState: AppState = {
@@ -396,8 +441,15 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
     const results = [];
 
     for (const file of files) {
-      const mimeType = file.mimetype || 'application/octet-stream';
-      const ext = safeExtFromMime(mimeType);
+      // Strictly verify raster image magic bytes to block SVG/HTML XSS or non-image uploads
+      const verifiedMime = detectSafeImageMime(file.buffer);
+      if (!verifiedMime) {
+        res.status(400).json({
+          error: 'Unsupported file format. Only PNG, JPEG, WebP, and GIF images are allowed.',
+        });
+        return;
+      }
+      const ext = safeExtFromMime(verifiedMime);
       const hash = sha256Hex(file.buffer);
       const key = `${folder}/${hash}.${ext}.enc`;
 
@@ -415,7 +467,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
           url: makeMediaUrl(key),
           originalSizeBytes: file.buffer.length,
           encryptedSizeBytes: file.buffer.length + 32,
-          mimeType,
+          mimeType: verifiedMime,
           deduplicated: true,
         });
         continue;
@@ -431,7 +483,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
       const uploaded = await storage.uploadEncrypted(
         key,
         file.buffer,
-        mimeType,
+        verifiedMime,
         (loaded, total) => {
           const now = Date.now();
           if (now - lastEmit >= 120 || loaded >= total) {
@@ -456,7 +508,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
         url: makeMediaUrl(uploaded.key),
         originalSizeBytes: uploaded.originalSizeBytes,
         encryptedSizeBytes: uploaded.encryptedSizeBytes,
-        mimeType,
+        mimeType: verifiedMime,
         deduplicated: false,
       });
     }
@@ -466,7 +518,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
     console.error('[POST /api/media/upload]', err);
     emitUploadProgress(uploadId, {
       phase: 'error',
-      error: err instanceof Error ? err.message : 'Backblaze B2 upload failed.',
+      error: 'Backblaze B2 upload failed.',
     });
     res.status(500).json({ error: 'Failed to encrypt & upload file(s) to B2.' });
   }
@@ -488,7 +540,15 @@ app.get('/api/media', requireAuth, async (req, res) => {
   }
   try {
     const { buffer, contentType } = await storage.downloadDecrypted(key);
-    res.setHeader('Content-Type', contentType);
+    const verifiedMime = detectSafeImageMime(buffer);
+    const safeContentType =
+      verifiedMime || (isAllowedImageMime(contentType) ? contentType : 'application/octet-stream');
+    res.setHeader('Content-Type', safeContentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    if (!verifiedMime) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.send(buffer);
   } catch (err) {
@@ -510,6 +570,8 @@ app.get('/api/raw', requireAuth, async (req, res) => {
   try {
     const { buffer } = await storage.downloadDecrypted(key);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.send(buffer.toString('utf-8'));
   } catch (err) {
@@ -560,6 +622,11 @@ app.post('/api/backups/run', requireAuth, async (_req, res) => {
   }
 });
 
+// Return JSON 404 for unknown API endpoints instead of falling through to index.html
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
 // Serve built Vite frontend in production
 const distDir = path.resolve('./dist');
 if (fs.existsSync(distDir)) {
@@ -569,8 +636,8 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`[PinVault] Server listening on http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`[PinVault] Server listening on http://${HOST}:${PORT}`);
   if (storage) {
     const intervalMs = BACKUP_INTERVAL_HOURS * 60 * 60 * 1000;
     const timer = setInterval(() => {

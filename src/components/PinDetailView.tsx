@@ -24,13 +24,13 @@ import {
 } from 'lucide-react';
 import { ArtworkCard } from './ArtworkCard';
 import { MasonryGrid } from './MasonryGrid';
-import { getPinImages, getRelatedPins } from '../utils/storeLogic';
+import { getPinImages, getRelatedPins, sanitizeExternalUrl } from '../utils/storeLogic';
 import {
   extractPngTextChunks,
   formatFileSize,
   formatPinAsObsidianMd,
 } from '../utils/comfyParser';
-import { fetchDecryptedRaw, resolveDisplayUrl } from '../utils/apiClient';
+import { fetchDecryptedRaw, getSavedApiToken, resolveDisplayUrl } from '../utils/apiClient';
 import { triggerFileDownload } from '../utils/indexedDb';
 import type { Board, GridDensity, Pin, UserProfile } from '../types';
 
@@ -401,7 +401,11 @@ export function PinDetailView({
     ) {
       let alive = true;
       setLoadingRaw(true);
-      fetch(activeDisplayUrl)
+      const savedToken = getSavedApiToken();
+      fetch(activeDisplayUrl, {
+        credentials: 'same-origin',
+        headers: savedToken ? { Authorization: `Bearer ${savedToken}` } : undefined,
+      })
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .then(async (buf) => {
           if (!buf) return null;
@@ -453,6 +457,7 @@ export function PinDetailView({
     pngRawCache,
   ]);
 
+  const safeSourceUrl = sanitizeExternalUrl(pin.sourceUrl);
   const metaRows: { label: string; value: string; copyable?: boolean; mono?: boolean; span2?: boolean }[] = [];
   if (comfy) {
     if (comfy.model) metaRows.push({ label: 'Checkpoint / Model', value: comfy.model, copyable: true, mono: true, span2: true });
@@ -872,9 +877,9 @@ export function PinDetailView({
               </span>
             )}
 
-            {pin.sourceUrl && (
+            {safeSourceUrl && (
               <a
-                href={pin.sourceUrl}
+                href={safeSourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs font-medium text-[#5F5F5F] hover:text-[#111111] hover:underline"
