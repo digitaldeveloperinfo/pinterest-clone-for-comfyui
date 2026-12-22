@@ -472,15 +472,14 @@ export function ArtworkCard({
   fill = false,
   className = '',
 }: ArtworkCardProps) {
+  const displayUrl = resolveDisplayUrl(pin.thumbnailUrl || pin.imageUrl);
   const [imgError, setImgError] = useState(false);
   const [loaded, setLoaded] = useState(
-    () => priority || Boolean(pin.imageUrl && loadedSrcCache.has(pin.imageUrl))
+    () => priority || Boolean(displayUrl && loadedSrcCache.has(displayUrl))
   );
 
   const sizeStyle = fill ? undefined : { aspectRatio: String(pin.aspectRatio) };
   const sizeClass = fill ? 'h-full w-full' : 'w-full';
-
-  const displayUrl = resolveDisplayUrl(pin.imageUrl);
 
   if (displayUrl && !imgError) {
     return (

@@ -232,7 +232,9 @@ function collectPinObjectKeys(pin?: Pin): string[] {
   };
 
   pullMediaKey(pin.imageUrl);
+  pullMediaKey(pin.thumbnailUrl);
   for (const u of pin.galleryUrls || []) pullMediaKey(u);
+  for (const u of pin.galleryThumbUrls || []) pullMediaKey(u);
   if (pin.comfy?.rawPromptKey) keys.add(pin.comfy.rawPromptKey);
   if (pin.comfy?.rawWorkflowKey) keys.add(pin.comfy.rawWorkflowKey);
   if (pin.comfy?.rawParametersKey) keys.add(pin.comfy.rawParametersKey);
@@ -388,6 +390,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
     return;
   }
   const uploadId = typeof req.query.uploadId === 'string' ? req.query.uploadId.trim() : '';
+  const folder = req.query.kind === 'thumb' ? 'thumbs' : 'media';
   try {
     const files = (req.files as Express.Multer.File[] | undefined) || [];
     const results = [];
@@ -396,7 +399,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
       const mimeType = file.mimetype || 'application/octet-stream';
       const ext = safeExtFromMime(mimeType);
       const hash = sha256Hex(file.buffer);
-      const key = `media/${hash}.${ext}.enc`;
+      const key = `${folder}/${hash}.${ext}.enc`;
 
       // SHA-256 deduplication: skip re-uploading identical image bytes to Backblaze B2
       const alreadyExists = await storage.exists(key).catch(() => false);
@@ -475,7 +478,11 @@ app.get('/api/media', requireAuth, async (req, res) => {
     return;
   }
   const key = typeof req.query.key === 'string' ? req.query.key : '';
-  if (!key || !key.startsWith('media/') || key.includes('..')) {
+  if (
+    !key ||
+    (!key.startsWith('media/') && !key.startsWith('thumbs/')) ||
+    key.includes('..')
+  ) {
     res.status(400).json({ error: 'Invalid media key.' });
     return;
   }

@@ -152,6 +152,48 @@ export function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
+export async function generateWebpThumbnailBlob(
+  sourceDataUrl: string,
+  maxWidth = 600,
+  quality = 0.8
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const scale = w > maxWidth ? maxWidth / w : 1;
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        canvas.toBlob(
+          (blob) => resolve(blob),
+          'image/webp',
+          quality
+        );
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = sourceDataUrl;
+  });
+}
+
 /**
  * Uploads a single image file via multipart/form-data using XMLHttpRequest + Server-Sent Events
  * for TRUE end-to-end real-time byte progress:
@@ -162,7 +204,8 @@ export function dataUrlToBlob(dataUrl: string): Blob {
 export function uploadMediaFileWithProgress(
   fileOrBlob: Blob,
   fileName: string,
-  onProgress: (evt: UploadProgressEvent) => void
+  onProgress: (evt: UploadProgressEvent) => void,
+  kind: 'media' | 'thumb' = 'media'
 ): Promise<UploadedMediaResult> {
   return new Promise((resolve, reject) => {
     const uploadId =
@@ -228,7 +271,11 @@ export function uploadMediaFileWithProgress(
     const formData = new FormData();
     formData.append('files', fileOrBlob, fileName);
 
-    xhr.open('POST', `/api/media/upload?uploadId=${encodeURIComponent(uploadId)}`, true);
+    xhr.open(
+      'POST',
+      `/api/media/upload?uploadId=${encodeURIComponent(uploadId)}&kind=${kind}`,
+      true
+    );
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     }

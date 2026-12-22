@@ -114,7 +114,9 @@ export interface Pin {
   description: string; // Personal summary / context
   category: string;
   imageUrl?: string;
+  thumbnailUrl?: string; // Lightweight ~50KB WebP thumbnail for fast grid loading
   galleryUrls?: string[]; // Ordered list of images when post has 2+ images (index 0 matches imageUrl)
+  galleryThumbUrls?: string[]; // Lightweight WebP thumbnails aligned with galleryUrls
   artworkVariant?: ArtworkVariant;
   artworkAccent?: string;
   aspectRatio: number; // width / height, e.g. 0.75 for 3:4

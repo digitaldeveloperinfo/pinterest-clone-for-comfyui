@@ -46,7 +46,9 @@ export class VaultDatabase {
         description TEXT NOT NULL DEFAULT '',
         category TEXT NOT NULL,
         image_url TEXT,
+        thumbnail_url TEXT,
         gallery_urls_json TEXT,
+        gallery_thumb_urls_json TEXT,
         artwork_variant TEXT,
         artwork_accent TEXT,
         aspect_ratio REAL NOT NULL DEFAULT 0.75,
@@ -68,6 +70,16 @@ export class VaultDatabase {
         is_user_created INTEGER NOT NULL DEFAULT 1
       );
     `);
+
+    // Safe migration for existing SQLite databases created before thumbnail support
+    const cols = this.db.prepare('PRAGMA table_info(pins)').all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has('thumbnail_url')) {
+      this.db.exec('ALTER TABLE pins ADD COLUMN thumbnail_url TEXT;');
+    }
+    if (!colNames.has('gallery_thumb_urls_json')) {
+      this.db.exec('ALTER TABLE pins ADD COLUMN gallery_thumb_urls_json TEXT;');
+    }
   }
 
   public isEmpty(): boolean {
@@ -121,7 +133,12 @@ export class VaultDatabase {
       description: String(r.description || ''),
       category: String(r.category),
       imageUrl: r.image_url ? String(r.image_url) : undefined,
+      thumbnailUrl: r.thumbnail_url ? String(r.thumbnail_url) : undefined,
       galleryUrls: parseJson<string[] | undefined>(r.gallery_urls_json as string, undefined),
+      galleryThumbUrls: parseJson<string[] | undefined>(
+        r.gallery_thumb_urls_json as string,
+        undefined
+      ),
       artworkVariant: r.artwork_variant
         ? (String(r.artwork_variant) as Pin['artworkVariant'])
         : undefined,
@@ -201,12 +218,13 @@ export class VaultDatabase {
       this.db.exec('DELETE FROM pins');
       const insertPin = this.db.prepare(`
         INSERT INTO pins (
-          id, position, type, title, description, category, image_url, gallery_urls_json,
-          artwork_variant, artwork_accent, aspect_ratio, positive_prompt, negative_prompt,
-          comfy_json, reference_json, file_info_json, gallery_file_info_json, gallery_meta_json,
-          creator_json, source_domain, source_url, tags_json, likes, is_liked, comments_json,
+          id, position, type, title, description, category, image_url, thumbnail_url,
+          gallery_urls_json, gallery_thumb_urls_json, artwork_variant, artwork_accent,
+          aspect_ratio, positive_prompt, negative_prompt, comfy_json, reference_json,
+          file_info_json, gallery_file_info_json, gallery_meta_json, creator_json,
+          source_domain, source_url, tags_json, likes, is_liked, comments_json,
           created_at, is_user_created
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       state.pins.forEach((p, idx) => {
         insertPin.run(
@@ -217,7 +235,9 @@ export class VaultDatabase {
           p.description || '',
           p.category,
           p.imageUrl || null,
+          p.thumbnailUrl || null,
           p.galleryUrls ? JSON.stringify(p.galleryUrls) : null,
+          p.galleryThumbUrls ? JSON.stringify(p.galleryThumbUrls) : null,
           p.artworkVariant || null,
           p.artworkAccent || null,
           p.aspectRatio || 0.75,

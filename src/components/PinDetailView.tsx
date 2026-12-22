@@ -576,7 +576,9 @@ export function PinDetailView({
                     }`}
                   >
                     <img
-                      src={resolveDisplayUrl(url) || url}
+                      src={
+                        resolveDisplayUrl(pin.galleryThumbUrls?.[idx] || url) || url
+                      }
                       alt={`Thumbnail ${idx + 1}`}
                       className="h-full w-full object-cover"
                     />
