@@ -19,6 +19,8 @@ const BACKUP_INTERVAL_HOURS = Math.max(
   Number(process.env.BACKUP_INTERVAL_HOURS || 24)
 );
 const VAULT_API_TOKEN = process.env.VAULT_API_TOKEN?.trim() || '';
+// Default false: original PNG bytes stored in media/ already contain full ComfyUI workflow & prompt metadata
+const UPLOAD_RAW_WORKFLOWS = process.env.UPLOAD_RAW_WORKFLOWS === 'true';
 
 const s3Config = loadS3Config();
 let storage: EncryptedS3Storage | null = null;
@@ -132,8 +134,19 @@ async function offloadStringIfNeeded(
 }
 
 async function offloadComfyRaw(comfy?: ComfyMetadata): Promise<ComfyMetadata | undefined> {
-  if (!comfy || !storage) return comfy;
+  if (!comfy) return comfy;
   const next: ComfyMetadata = { ...comfy };
+
+  // By default, do NOT upload duplicate raw JSON to B2 workflows/ or bloat SQLite —
+  // the untouched original PNG stored in media/ already embeds full ComfyUI metadata!
+  if (!UPLOAD_RAW_WORKFLOWS) {
+    next.rawPromptJson = undefined;
+    next.rawWorkflowJson = undefined;
+    next.rawParametersText = undefined;
+    return next;
+  }
+
+  if (!storage) return next;
 
   if (next.rawPromptJson) {
     const res = await offloadStringIfNeeded(next.rawPromptJson, next.rawPromptKey, 'prompt');

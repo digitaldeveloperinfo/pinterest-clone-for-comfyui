@@ -25,7 +25,11 @@ import {
 import { ArtworkCard } from './ArtworkCard';
 import { MasonryGrid } from './MasonryGrid';
 import { getPinImages, getRelatedPins } from '../utils/storeLogic';
-import { formatFileSize, formatPinAsObsidianMd } from '../utils/comfyParser';
+import {
+  extractPngTextChunks,
+  formatFileSize,
+  formatPinAsObsidianMd,
+} from '../utils/comfyParser';
 import { fetchDecryptedRaw, resolveDisplayUrl } from '../utils/apiClient';
 import { triggerFileDownload } from '../utils/indexedDb';
 import type { Board, GridDensity, Pin, UserProfile } from '../types';
@@ -84,6 +88,9 @@ export function PinDetailView({
   const [jsonExpanded, setJsonExpanded] = useState(false);
   const [jsonTab, setJsonTab] = useState<'prompt' | 'workflow' | 'parameters'>('prompt');
   const [remoteRawCache, setRemoteRawCache] = useState<Record<string, string>>({});
+  const [pngRawCache, setPngRawCache] = useState<
+    Record<string, { prompt?: string; workflow?: string; parameters?: string }>
+  >({});
   const [loadingRaw, setLoadingRaw] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
@@ -205,10 +212,10 @@ export function PinDetailView({
     const suffix = images.length > 1 ? `-p${safeImageIdx + 1}` : '';
     const inline =
       kind === 'prompt'
-        ? activeComfy?.rawPromptJson
+        ? activeComfy?.rawPromptJson || extractedFromPng?.prompt
         : kind === 'workflow'
-          ? activeComfy?.rawWorkflowJson
-          : activeComfy?.rawParametersText;
+          ? activeComfy?.rawWorkflowJson || extractedFromPng?.workflow
+          : activeComfy?.rawParametersText || extractedFromPng?.parameters;
     const remoteKey =
       kind === 'prompt'
         ? activeComfy?.rawPromptKey
@@ -272,10 +279,18 @@ export function PinDetailView({
         comfy.upscaler ||
         comfy.clipSkip !== undefined)
   );
-  const hasPromptTab = Boolean(comfy?.rawPromptJson || comfy?.rawPromptKey);
-  const hasWorkflowTab = Boolean(comfy?.rawWorkflowJson || comfy?.rawWorkflowKey);
-  const hasParamsTab = Boolean(comfy?.rawParametersText || comfy?.rawParametersKey);
-  const hasRawMeta = hasPromptTab || hasWorkflowTab || hasParamsTab;
+  const extractedFromPng = activeDisplayUrl ? pngRawCache[activeDisplayUrl] : undefined;
+  const hasPromptTab = Boolean(
+    comfy?.rawPromptJson || comfy?.rawPromptKey || extractedFromPng?.prompt
+  );
+  const hasWorkflowTab = Boolean(
+    comfy?.rawWorkflowJson || comfy?.rawWorkflowKey || extractedFromPng?.workflow
+  );
+  const hasParamsTab = Boolean(
+    comfy?.rawParametersText || comfy?.rawParametersKey || extractedFromPng?.parameters
+  );
+  const canInspectFromPng = Boolean(pin.type === 'comfyui' && activeDisplayUrl);
+  const hasRawMeta = hasPromptTab || hasWorkflowTab || hasParamsTab || canInspectFromPng;
 
   const activeRawKey =
     jsonTab === 'prompt'
@@ -286,28 +301,95 @@ export function PinDetailView({
 
   const activeRawInline =
     jsonTab === 'prompt'
-      ? comfy?.rawPromptJson
+      ? comfy?.rawPromptJson || extractedFromPng?.prompt
       : jsonTab === 'workflow'
-        ? comfy?.rawWorkflowJson
-        : comfy?.rawParametersText;
+        ? comfy?.rawWorkflowJson || extractedFromPng?.workflow
+        : comfy?.rawParametersText || extractedFromPng?.parameters;
 
   const rawTabContent = activeRawInline || (activeRawKey ? remoteRawCache[activeRawKey] : undefined);
 
   useEffect(() => {
-    if (!jsonExpanded || activeRawInline || !activeRawKey || remoteRawCache[activeRawKey]) return;
-    let alive = true;
-    setLoadingRaw(true);
-    fetchDecryptedRaw(activeRawKey).then((text) => {
-      if (!alive) return;
-      if (text !== null) {
-        setRemoteRawCache((prev) => ({ ...prev, [activeRawKey]: text }));
-      }
-      setLoadingRaw(false);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [jsonExpanded, activeRawInline, activeRawKey, remoteRawCache]);
+    if (!jsonExpanded) return;
+
+    // 1. If an offloaded B2 workflow key exists, fetch & decrypt it
+    if (!activeRawInline && activeRawKey && !remoteRawCache[activeRawKey]) {
+      let alive = true;
+      setLoadingRaw(true);
+      fetchDecryptedRaw(activeRawKey).then((text) => {
+        if (!alive) return;
+        if (text !== null) {
+          setRemoteRawCache((prev) => ({ ...prev, [activeRawKey]: text }));
+        }
+        setLoadingRaw(false);
+      });
+      return () => {
+        alive = false;
+      };
+    }
+
+    // 2. Otherwise read embedded ComfyUI chunks directly from the PNG image (0 extra B2 storage!)
+    if (
+      canInspectFromPng &&
+      activeDisplayUrl &&
+      !comfy?.rawPromptJson &&
+      !comfy?.rawWorkflowJson &&
+      !comfy?.rawParametersText &&
+      !activeRawKey &&
+      !pngRawCache[activeDisplayUrl]
+    ) {
+      let alive = true;
+      setLoadingRaw(true);
+      fetch(activeDisplayUrl)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .then(async (buf) => {
+          if (!buf) return null;
+          const chunks = await extractPngTextChunks(buf);
+          const pretty = (raw?: string) => {
+            if (!raw) return undefined;
+            try {
+              return JSON.stringify(JSON.parse(raw), null, 2);
+            } catch {
+              return raw;
+            }
+          };
+          return {
+            prompt: pretty(chunks.prompt || chunks.Prompt),
+            workflow: pretty(chunks.workflow || chunks.Workflow),
+            parameters: chunks.parameters || chunks.Parameters,
+          };
+        })
+        .then((parsed) => {
+          if (!alive) return;
+          setPngRawCache((prev) => ({
+            ...prev,
+            [activeDisplayUrl]: parsed || {},
+          }));
+          if (parsed) {
+            if (parsed.prompt) setJsonTab('prompt');
+            else if (parsed.workflow) setJsonTab('workflow');
+            else if (parsed.parameters) setJsonTab('parameters');
+          }
+          setLoadingRaw(false);
+        })
+        .catch(() => {
+          if (alive) setLoadingRaw(false);
+        });
+      return () => {
+        alive = false;
+      };
+    }
+  }, [
+    jsonExpanded,
+    activeRawInline,
+    activeRawKey,
+    remoteRawCache,
+    canInspectFromPng,
+    activeDisplayUrl,
+    comfy?.rawPromptJson,
+    comfy?.rawWorkflowJson,
+    comfy?.rawParametersText,
+    pngRawCache,
+  ]);
 
   const metaRows: { label: string; value: string; copyable?: boolean; mono?: boolean; span2?: boolean }[] = [];
   if (comfy) {
@@ -1045,7 +1127,7 @@ export function PinDetailView({
                   </div>
 
                   <pre className="max-h-[280px] overflow-auto rounded-xl bg-[#0D0E11] p-3 font-mono text-[11px] leading-relaxed text-[#D1D5DB]">
-                    {loadingRaw ? 'Decrypting from Backblaze B2...' : rawTabContent || 'No raw data available.'}
+                    {loadingRaw ? 'Reading embedded metadata...' : rawTabContent || 'No embedded workflow/prompt chunks found in this image.'}
                   </pre>
                 </div>
               )}
