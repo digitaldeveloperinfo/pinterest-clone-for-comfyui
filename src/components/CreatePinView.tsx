@@ -11,6 +11,7 @@ import {
   FolderPlus,
   Info,
   Link2,
+  Loader2,
   Plus,
   Sparkles,
   Star,
@@ -32,6 +33,7 @@ import {
   parseComfyJsonText,
   parseImageFile,
 } from '../utils/comfyParser';
+import { dataUrlToBlob, uploadMediaFileWithProgress } from '../utils/apiClient';
 import type {
   Board,
   ComfyMetadata,
@@ -47,6 +49,7 @@ import type {
 
 type DraftGalleryItem = {
   url: string;
+  rawFile?: File; // Original File kept in memory for zero-bloat multipart upload
   fileInfo?: FileInfo;
   positivePrompt?: string;
   negativePrompt?: string;
@@ -59,6 +62,7 @@ interface CreatePinViewProps {
   categories?: string[];
   profile: UserProfile;
   initialPin?: Pin | null;
+  serverUploadEnabled?: boolean;
   onPublishPin: (pin: Pin, boardId?: string) => void;
   onUpdatePin?: (pin: Pin, boardId?: string) => void;
   onCancel?: () => void;
@@ -79,6 +83,7 @@ export function CreatePinView({
   categories = DEFAULT_CATEGORIES,
   profile,
   initialPin,
+  serverUploadEnabled = false,
   onPublishPin,
   onUpdatePin,
   onCancel,
@@ -186,6 +191,14 @@ export function CreatePinView({
   } | null>(null);
   const [errors, setErrors] = useState<{ title?: string; media?: string; sourceUrl?: string }>({});
   const [dragActive, setDragActive] = useState(false);
+  const [uploadState, setUploadState] = useState<{
+    active: boolean;
+    percent: number;
+    phase: 'uploading' | 'encrypting' | 'saving' | 'error';
+    label: string;
+    detail: string;
+    error?: string;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
@@ -439,6 +452,7 @@ export function CreatePinView({
 
         addedItems.push({
           url: imgData.url,
+          rawFile: file,
           fileInfo: nextInfo,
           positivePrompt: meta.positivePrompt,
           negativePrompt: meta.negativePrompt,
@@ -652,8 +666,10 @@ export function CreatePinView({
     setLoras((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadState?.active) return;
+
     const nextErrors = validatePinDraft({
       title,
       imageUrl: primaryImageUrl,
@@ -667,46 +683,6 @@ export function CreatePinView({
       .split(',')
       .map((t) => t.trim().toLowerCase().replace(/^#/, ''))
       .filter(Boolean);
-
-    const cleanedLoras = loras
-      .map((l) => ({
-        name: l.name.trim(),
-        strengthModel: l.strengthModel,
-        strengthClip: l.strengthClip,
-      }))
-      .filter((l) => l.name.length > 0);
-
-    const toNum = (v: string): number | undefined => {
-      const t = v.trim();
-      if (!t) return undefined;
-      const n = Number(t);
-      return Number.isFinite(n) ? n : undefined;
-    };
-
-    const comfyData: ComfyMetadata | undefined =
-      itemType === 'comfyui'
-        ? {
-            model: model.trim() || undefined,
-            vae: vae.trim() || undefined,
-            clip: clip.trim() || undefined,
-            loras: cleanedLoras.length > 0 ? cleanedLoras : undefined,
-            sampler: sampler.trim() || undefined,
-            scheduler: scheduler.trim() || undefined,
-            steps: toNum(steps),
-            cfg: toNum(cfg),
-            seed: seed.trim() || undefined,
-            denoise: toNum(denoise),
-            width: toNum(width),
-            height: toNum(height),
-            clipSkip: toNum(clipSkip),
-            upscaler: upscaler.trim() || undefined,
-            nodeCount,
-            format: metaFormat,
-            rawPromptJson: rawPromptJson.trim() || undefined,
-            rawWorkflowJson: rawWorkflowJson.trim() || undefined,
-            rawParametersText: rawParametersText.trim() || undefined,
-          }
-        : undefined;
 
     // Commit current active slide edits into the gallery list before saving
     const currentSnapshot = buildCurrentFormMeta();
@@ -724,10 +700,91 @@ export function CreatePinView({
           )
         : [];
 
+    // Real-time byte-accurate multipart upload to server -> AES-256-GCM -> Backblaze B2
+    const finalUrls = syncedGallery.map((g) => g.url);
+    const pendingUploads = serverUploadEnabled
+      ? syncedGallery
+          .map((item, idx) => ({ item, idx }))
+          .filter(({ item }) => Boolean(item.rawFile) || item.url.startsWith('data:'))
+      : [];
+
+    if (pendingUploads.length > 0) {
+      const prepared = pendingUploads.map(({ item, idx }) => {
+        const blob: Blob = item.rawFile || dataUrlToBlob(item.url);
+        const name = item.fileInfo?.fileName || `image-${idx + 1}.png`;
+        return { idx, blob, name, size: blob.size };
+      });
+      const totalBytes = prepared.reduce((sum, p) => sum + p.size, 0);
+      let completedBytes = 0;
+      const startedAt = Date.now();
+
+      try {
+        for (let step = 0; step < prepared.length; step++) {
+          const entry = prepared[step];
+          setUploadState({
+            active: true,
+            percent: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * 100) : 0,
+            phase: 'uploading',
+            label: `Uploading image ${step + 1} / ${prepared.length} (${entry.name})`,
+            detail: `${formatFileSize(completedBytes)} / ${formatFileSize(totalBytes)}`,
+          });
+
+          const uploaded = await uploadMediaFileWithProgress(
+            entry.blob,
+            entry.name,
+            (evt) => {
+              const overallLoaded = completedBytes + Math.min(evt.loaded, entry.size);
+              const pct =
+                totalBytes > 0 ? Math.min(100, Math.round((overallLoaded / totalBytes) * 100)) : 0;
+              const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+              const speedBytesPerSec = overallLoaded / elapsedSec;
+              const speedLabel = `${(speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+
+              setUploadState({
+                active: true,
+                percent: pct,
+                phase: evt.phase,
+                label:
+                  evt.phase === 'encrypting'
+                    ? `Encrypting (AES-256-GCM) & saving image ${step + 1} / ${prepared.length} to Backblaze B2...`
+                    : `Uploading image ${step + 1} / ${prepared.length} (${entry.name})`,
+                detail:
+                  evt.phase === 'encrypting'
+                    ? `${formatFileSize(overallLoaded)} / ${formatFileSize(totalBytes)} sent · waiting for B2 confirmation`
+                    : `${formatFileSize(overallLoaded)} / ${formatFileSize(totalBytes)} · ${speedLabel}`,
+              });
+            }
+          );
+
+          finalUrls[entry.idx] = uploaded.url;
+          completedBytes += entry.size;
+        }
+
+        setUploadState({
+          active: true,
+          percent: 100,
+          phase: 'saving',
+          label: 'Saving metadata & workflow JSON...',
+          detail: `${formatFileSize(totalBytes)} uploaded & encrypted`,
+        });
+      } catch (err) {
+        setUploadState({
+          active: false,
+          percent: 0,
+          phase: 'error',
+          label: 'Upload failed',
+          detail: '',
+          error: err instanceof Error ? err.message : 'Failed to upload image(s) to server.',
+        });
+        return;
+      }
+    }
+
     const coverItem = syncedGallery[0];
     const finalPositive = coverItem ? coverItem.positivePrompt : currentSnapshot.positivePrompt;
     const finalNegative = coverItem ? coverItem.negativePrompt : currentSnapshot.negativePrompt;
     const finalComfy = coverItem ? coverItem.comfy : currentSnapshot.comfy;
+    const finalPrimaryUrl = finalUrls[0] || primaryImageUrl || undefined;
 
     const pinPayload: Pin = {
       id: initialPin?.id || `pin_vault_${Date.now()}`,
@@ -735,9 +792,9 @@ export function CreatePinView({
       title: title.trim(),
       description: description.trim(),
       category,
-      imageUrl: primaryImageUrl || undefined,
-      galleryUrls: syncedGallery.length > 1 ? syncedGallery.map((g) => g.url) : undefined,
-      artworkVariant: !primaryImageUrl ? initialPin?.artworkVariant : undefined,
+      imageUrl: finalPrimaryUrl,
+      galleryUrls: finalUrls.length > 1 ? finalUrls : undefined,
+      artworkVariant: !finalPrimaryUrl ? initialPin?.artworkVariant : undefined,
       aspectRatio,
       positivePrompt: finalPositive,
       negativePrompt: finalNegative,
@@ -782,6 +839,7 @@ export function CreatePinView({
       isUserCreated: true,
     };
 
+    setUploadState(null);
     if (isEditing && onUpdatePin) {
       onUpdatePin(pinPayload, boardId || undefined);
     } else {
@@ -816,11 +874,74 @@ export function CreatePinView({
         <button
           type="submit"
           form="create-pin-form"
-          className="rounded-full bg-[#111111] px-6 py-2.5 text-[14px] font-semibold text-white transition-colors hover:bg-[#333333]"
+          disabled={Boolean(uploadState?.active)}
+          className="inline-flex items-center gap-2 rounded-full bg-[#111111] px-6 py-2.5 text-[14px] font-semibold text-white transition-colors hover:bg-[#333333] disabled:opacity-60 disabled:cursor-not-allowed"
         >
-          {isEditing ? 'Save changes' : 'Save to Vault'}
+          {uploadState?.active ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span className="tabular-nums">
+                {uploadState.phase === 'encrypting'
+                  ? 'Encrypting...'
+                  : uploadState.phase === 'saving'
+                    ? 'Saving...'
+                    : `Uploading ${uploadState.percent}%`}
+              </span>
+            </>
+          ) : (
+            <span>{isEditing ? 'Save changes' : 'Save to Vault'}</span>
+          )}
         </button>
       </div>
+
+      {/* Real-time Upload Progress Bar */}
+      {uploadState && (
+        <div
+          role={uploadState.phase === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+          className={`mb-6 rounded-2xl border p-4 ${
+            uploadState.phase === 'error'
+              ? 'border-[#FAD6DA] bg-[#FFF5F6] text-[#910000]'
+              : 'border-[#E5E5E5] bg-[#FAFAFA] text-[#111111]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <div className="flex min-w-0 items-center gap-2">
+              {uploadState.active && (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#111111]" />
+              )}
+              <span className="truncate font-semibold">{uploadState.label}</span>
+            </div>
+            {uploadState.phase !== 'error' && (
+              <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#111111]">
+                {uploadState.percent}%
+              </span>
+            )}
+          </div>
+
+          {uploadState.phase !== 'error' ? (
+            <>
+              <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-[#E5E5E5]">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-150 ${
+                    uploadState.phase === 'encrypting'
+                      ? 'bg-[#111111] animate-pulse'
+                      : 'bg-[#111111]'
+                  }`}
+                  style={{ width: `${Math.max(2, uploadState.percent)}%` }}
+                />
+              </div>
+              {uploadState.detail && (
+                <p className="mt-2 font-mono text-[11.5px] text-[#5F5F5F] tabular-nums">
+                  {uploadState.detail}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="mt-1 text-xs font-medium text-[#B60000]">{uploadState.error}</p>
+          )}
+        </div>
+      )}
 
       {/* Type Switcher */}
       <div className="mb-6 grid grid-cols-2 gap-2 rounded-2xl bg-[#F2F2F2] p-1.5 max-w-[520px]">

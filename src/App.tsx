@@ -1037,6 +1037,7 @@ export default function App() {
               categories={categories}
               profile={state.profile}
               initialPin={editingPin}
+              serverUploadEnabled={serverHealth?.mode === 's3-sqlite'}
               onPublishPin={handlePublishPin}
               onUpdatePin={handleUpdatePin}
               onCancel={

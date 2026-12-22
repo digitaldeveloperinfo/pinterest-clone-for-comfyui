@@ -111,6 +111,107 @@ export async function fetchBackupsList(): Promise<{
   }
 }
 
+export interface UploadedMediaResult {
+  key: string;
+  url: string;
+  originalSizeBytes: number;
+  encryptedSizeBytes: number;
+  mimeType: string;
+}
+
+export interface UploadProgressEvent {
+  loaded: number;
+  total: number;
+  phase: 'uploading' | 'encrypting';
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, base64] = dataUrl.split(',');
+  const mimeMatch = header.match(/data:([^;]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+  const binary = atob(base64 || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Uploads a single image file via multipart/form-data using XMLHttpRequest
+ * so we get EXACT real-time byte-level upload progress (not fake animation).
+ */
+export function uploadMediaFileWithProgress(
+  fileOrBlob: Blob,
+  fileName: string,
+  onProgress: (evt: UploadProgressEvent) => void
+): Promise<UploadedMediaResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const formData = new FormData();
+    formData.append('files', fileOrBlob, fileName);
+
+    xhr.open('POST', '/api/media/upload', true);
+    const token = getSavedApiToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        onProgress({
+          loaded: e.loaded,
+          total: e.total,
+          phase: e.loaded >= e.total ? 'encrypting' : 'uploading',
+        });
+      }
+    };
+
+    xhr.upload.onload = () => {
+      // Network transfer to VPS finished; server is now encrypting AES-256-GCM & pushing to B2
+      onProgress({
+        loaded: fileOrBlob.size,
+        total: fileOrBlob.size,
+        phase: 'encrypting',
+      });
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { files?: UploadedMediaResult[] };
+          const first = parsed.files?.[0];
+          if (!first) {
+            reject(new Error('Server returned empty upload response.'));
+            return;
+          }
+          resolve(first);
+        } catch {
+          reject(new Error('Invalid JSON response from upload endpoint.'));
+        }
+      } else {
+        let msg = `Upload failed (HTTP ${xhr.status})`;
+        if (xhr.status === 413) {
+          msg = 'File too large for proxy upload limit (HTTP 413).';
+        } else {
+          try {
+            const body = JSON.parse(xhr.responseText) as { error?: string };
+            if (body?.error) msg = body.error;
+          } catch {
+            // keep default msg
+          }
+        }
+        reject(new Error(msg));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error during upload.'));
+    xhr.onabort = () => reject(new Error('Upload cancelled.'));
+
+    xhr.send(formData);
+  });
+}
+
 export async function triggerServerBackup(): Promise<{
   ok: boolean;
   backups?: BackupEntry[];
