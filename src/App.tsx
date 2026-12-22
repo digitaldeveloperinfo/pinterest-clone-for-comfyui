@@ -55,10 +55,18 @@ import type {
   UserProfile,
 } from './types';
 
+const EMPTY_BOOT_STATE: AppState = {
+  ...INITIAL_STATE,
+  pins: [],
+  boards: [],
+  recentSearches: [],
+};
+
 export default function App() {
-  const [state, setState] = useState<AppState>(INITIAL_STATE);
+  const [state, setState] = useState<AppState>(EMPTY_BOOT_STATE);
   const [hydrated, setHydrated] = useState(false);
   const [serverHealth, setServerHealth] = useState<ServerHealth | null>(null);
+  const [serverLoadFailed, setServerLoadFailed] = useState(false);
 
   const [activeView, setActiveView] = useState<AppView>('home');
   const [previousView, setPreviousView] = useState<AppView>('home');
@@ -89,6 +97,9 @@ export default function App() {
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const syncTimerRef = useRef<number | null>(null);
+  const skipNextSyncRef = useRef(false);
+
   // Hydrate from Express backend (SQLite + encrypted Backblaze B2) when running, else fallback to IndexedDB
   useEffect(() => {
     let active = true;
@@ -99,19 +110,24 @@ export default function App() {
         setServerHealth(health);
         const serverState = await fetchServerState();
         if (!active) return;
+        skipNextSyncRef.current = true;
         if (serverState && Array.isArray(serverState.pins) && Array.isArray(serverState.boards)) {
           setState({
-            ...INITIAL_STATE,
+            ...EMPTY_BOOT_STATE,
             ...serverState,
             settings: {
-              ...INITIAL_STATE.settings,
+              ...EMPTY_BOOT_STATE.settings,
               ...(serverState.settings || {}),
             },
             profile: {
-              ...INITIAL_STATE.profile,
+              ...EMPTY_BOOT_STATE.profile,
               ...(serverState.profile || {}),
             },
           });
+          setServerLoadFailed(false);
+        } else {
+          // Never overwrite the real SQLite DB with empty/dummy state if loading failed!
+          setServerLoadFailed(true);
         }
         setHydrated(true);
         return;
@@ -119,19 +135,22 @@ export default function App() {
 
       const saved = await loadVaultStateFromDb();
       if (!active) return;
+      skipNextSyncRef.current = true;
       if (saved && Array.isArray(saved.pins) && Array.isArray(saved.boards)) {
         setState({
-          ...INITIAL_STATE,
+          ...EMPTY_BOOT_STATE,
           ...saved,
           settings: {
-            ...INITIAL_STATE.settings,
+            ...EMPTY_BOOT_STATE.settings,
             ...(saved.settings || {}),
           },
           profile: {
-            ...INITIAL_STATE.profile,
+            ...EMPTY_BOOT_STATE.profile,
             ...(saved.profile || {}),
           },
         });
+      } else {
+        setState(INITIAL_STATE);
       }
       setHydrated(true);
     })();
@@ -141,10 +160,8 @@ export default function App() {
   }, []);
 
   // Persist changes to SQLite + encrypted Backblaze B2 (server mode) or IndexedDB (browser mode)
-  const syncTimerRef = useRef<number | null>(null);
-  const skipNextSyncRef = useRef(false);
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || serverLoadFailed) return;
     if (skipNextSyncRef.current) {
       skipNextSyncRef.current = false;
       return;
@@ -153,7 +170,12 @@ export default function App() {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = window.setTimeout(() => {
         void saveServerState(state).then((res) => {
-          if (!res?.ok) return;
+          if (!res?.ok) {
+            setToast({
+              message: 'Failed to sync to server / Backblaze B2 — check VPS logs or upload limit',
+            });
+            return;
+          }
           if (typeof res.dbSizeBytes === 'number') {
             setServerHealth((prev) =>
               prev ? { ...prev, dbSizeBytes: res.dbSizeBytes! } : prev
@@ -178,7 +200,7 @@ export default function App() {
       return;
     }
     void saveVaultStateToDb(state);
-  }, [state, hydrated, serverHealth]);
+  }, [state, hydrated, serverHealth, serverLoadFailed]);
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, onAction?: () => void) => {
@@ -875,7 +897,28 @@ export default function App() {
                 </div>
               )}
 
-              {state.pins.length === 0 ? (
+              {!hydrated ? (
+                <div className="mx-auto my-20 flex flex-col items-center justify-center gap-3 text-center text-sm text-[#666666]">
+                  <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#E5E5E5] border-t-[#111111]" />
+                  <span>Loading your vault...</span>
+                </div>
+              ) : serverLoadFailed ? (
+                <div className="mx-auto my-14 flex max-w-md flex-col items-center justify-center rounded-3xl border border-[#FAD6DA] bg-[#FFF5F6] px-6 py-12 text-center">
+                  <h2 className="text-[18px] font-bold text-[#B60000]">
+                    Could not load vault from server
+                  </h2>
+                  <p className="mt-1.5 text-xs text-[#6B2B32]">
+                    Auto-save is paused so your existing SQLite database stays safe. Check your server logs or API token, then reload.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="mt-4 rounded-full bg-[#111111] px-5 py-2 text-xs font-semibold text-white hover:bg-[#333333]"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : state.pins.length === 0 ? (
                 <div className="mx-auto my-14 flex max-w-md flex-col items-center justify-center rounded-3xl border border-dashed border-[#D4D4D4] bg-[#FAFAFA] px-6 py-16 text-center">
                   <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#111111] text-white">
                     <Plus className="h-6 w-6" />
