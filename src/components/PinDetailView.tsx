@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -100,7 +100,11 @@ export function PinDetailView({
   const [imgLoading, setImgLoading] = useState(true);
   const [imgError, setImgError] = useState(false);
   const [imgRetryKey, setImgRetryKey] = useState(0);
+  const [detailCardHeight, setDetailCardHeight] = useState(720);
+  const [sideWidth, setSideWidth] = useState(440);
   const moreRef = useRef<HTMLDivElement>(null);
+  const detailCardRef = useRef<HTMLElement>(null);
+  const sideAsideRef = useRef<HTMLElement>(null);
 
   const images = getPinImages(pin);
   const safeImageIdx = Math.min(activeImageIdx, Math.max(0, images.length - 1));
@@ -128,7 +132,65 @@ export function PinDetailView({
   const savedBoards = boards.filter((b) => b.pinIds.includes(pin.id));
   const isSaved = savedBoards.length > 0;
   const primarySavedBoard = savedBoards[0];
-  const relatedPins = getRelatedPins(allPins, pin, 12);
+  const relatedPins = useMemo(() => getRelatedPins(allPins, pin, 24), [allPins, pin]);
+
+  useEffect(() => {
+    const cardEl = detailCardRef.current;
+    const asideEl = sideAsideRef.current;
+    if (!cardEl && !asideEl) return;
+
+    const updateSizes = () => {
+      if (cardEl) {
+        const h = cardEl.getBoundingClientRect().height;
+        if (h > 0) setDetailCardHeight(h);
+      }
+      if (asideEl) {
+        const w = asideEl.getBoundingClientRect().width;
+        if (w > 0) setSideWidth(w);
+      }
+    };
+
+    updateSizes();
+    const observer = new ResizeObserver(updateSizes);
+    if (cardEl) observer.observe(cardEl);
+    if (asideEl) observer.observe(asideEl);
+    return () => observer.disconnect();
+  }, [pin.id, relatedPins.length]);
+
+  const { sideRelatedPins, bottomRelatedPins } = useMemo(() => {
+    if (relatedPins.length === 0) {
+      return { sideRelatedPins: [] as Pin[], bottomRelatedPins: [] as Pin[] };
+    }
+    const colCount = 2;
+    const gapPx = 12;
+    const colWidth = Math.max(140, (sideWidth - gapPx) / colCount);
+    const captionPx = showCaptions ? 52 : 16;
+    const heights = [0, 0];
+    const side: Pin[] = [];
+    const bottom: Pin[] = [];
+    let overflowed = false;
+
+    for (const candidate of relatedPins) {
+      if (overflowed) {
+        bottom.push(candidate);
+        continue;
+      }
+      const minIdx = heights[0] <= heights[1] ? 0 : 1;
+      const ratio = candidate.aspectRatio > 0.2 ? candidate.aspectRatio : 0.75;
+      const estHeight = colWidth / ratio + captionPx + 16;
+
+      // Keep filling the right-side columns while the shorter column is still above the bottom of the detail card
+      if (heights[minIdx] < detailCardHeight - 100) {
+        side.push(candidate);
+        heights[minIdx] += estHeight;
+      } else {
+        overflowed = true;
+        bottom.push(candidate);
+      }
+    }
+
+    return { sideRelatedPins: side, bottomRelatedPins: bottom };
+  }, [relatedPins, sideWidth, detailCardHeight, showCaptions]);
 
   useEffect(() => {
     setImgError(false);
@@ -420,203 +482,198 @@ export function PinDetailView({
   const fileSummary = [fileDims, fileFormat, fileSize].filter(Boolean).join(' · ');
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] px-3 sm:px-4 md:px-6 pb-20 md:pb-12 pt-2">
-      {/* Back Control */}
-      <div className="mb-3 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back to vault"
-          className="flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-[#111111] transition-colors hover:bg-[#F1F1F1]"
-        >
-          <ArrowLeft className="h-4 w-4" strokeWidth={2.4} />
-          <span>Back</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onEditPin(pin)}
-          className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#F1F1F1] px-4 text-sm font-semibold text-[#111111] transition-colors hover:bg-[#E2E2E2]"
-        >
-          <Pencil className="h-3.5 w-3.5" strokeWidth={2.2} />
-          <span>Edit details</span>
-        </button>
-      </div>
-
-      {/* Main Two-Column Pinterest-Style Detail Card */}
-      <section
-        aria-label={pin.title}
-        className="mx-auto mb-12 grid max-w-[1160px] grid-cols-1 rounded-[24px] md:rounded-[32px] border border-[#EFEFEF] bg-white shadow-[0_6px_32px_rgba(0,0,0,0.06)] lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1.08fr)] lg:items-start"
+    <div className="mx-auto w-full max-w-[1680px] px-3 sm:px-4 md:px-6 pb-20 md:pb-12 pt-2">
+      <div
+        className={
+          relatedPins.length > 0
+            ? 'grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_500px] xl:items-start'
+            : 'mx-auto max-w-[1060px]'
+        }
       >
-        {/* Left: Sticky Image Showcase + Pixiv-style Gallery Controls + File Bar */}
-        <div className="p-3 sm:p-4 lg:p-5 lg:sticky lg:top-[88px]">
-          <div className="flex flex-col items-center gap-3 rounded-[20px] bg-[#F6F6F6] p-3">
-            <div className="group relative flex w-full items-center justify-center overflow-hidden rounded-[16px]">
-              <button
-                type="button"
-                onClick={() => setZoomOpen(true)}
-                aria-label={`View full size: ${pin.title}`}
-                className="flex w-full items-center justify-center overflow-hidden rounded-[16px]"
-              >
-                {activeDisplayUrl ? (
-                  <div
-                    className={`relative flex w-full items-center justify-center overflow-hidden rounded-[16px] ${
-                      imgLoading || imgError ? 'min-h-[320px] bg-[#EAEAEA]' : ''
-                    }`}
-                    style={
-                      imgLoading || imgError
-                        ? { aspectRatio: String(Math.max(0.55, Math.min(1.6, pin.aspectRatio || 0.75))) }
-                        : undefined
-                    }
-                  >
-                    {imgLoading && !imgError && (
-                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs font-medium text-[#5F5F5F]">
-                        <Loader2 className="h-6 w-6 animate-spin text-[#111111]" />
-                        <span>Loading image...</span>
-                      </div>
-                    )}
-                    {imgError ? (
-                      <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-[#5F5F5F]">
-                        <ImageOff className="h-7 w-7 text-[#888888]" />
-                        <p className="text-xs font-medium">Could not load image from server / B2</p>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setImgError(false);
-                            setImgLoading(true);
-                            setImgRetryKey((k) => k + 1);
-                          }}
-                          className="rounded-full bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#333333]"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    ) : (
-                      <img
-                        key={`${activeDisplayUrl}_${imgRetryKey}`}
-                        src={activeDisplayUrl}
-                        alt={`${pin.title}${images.length > 1 ? ` — ${safeImageIdx + 1}/${images.length}` : ''}`}
-                        ref={(el) => {
-                          if (el?.complete && el.naturalWidth > 0 && imgLoading) {
-                            setImgLoading(false);
-                          }
-                        }}
-                        onLoad={() => setImgLoading(false)}
-                        onError={() => {
-                          setImgLoading(false);
-                          setImgError(true);
-                        }}
-                        className={`w-auto max-w-full rounded-[16px] object-contain transition-opacity duration-200 ${
-                          imgLoading ? 'opacity-0' : 'opacity-100'
-                        } ${
-                          images.length > 1 ? 'max-h-[calc(100vh-265px)]' : 'max-h-[calc(100vh-190px)]'
-                        }`}
-                      />
-                    )}
-                  </div>
-                ) : (
-                  <div className="w-full">
-                    <ArtworkCard pin={pin} priority />
-                  </div>
-                )}
-              </button>
+        {/* Left Main Column: Detail Card + Bottom Related Feed */}
+        <div className="min-w-0">
+          {/* Main Two-Column Pinterest-Style Detail Card */}
+          <section
+            ref={detailCardRef}
+            aria-label={pin.title}
+            className="mb-6 grid grid-cols-1 overflow-hidden rounded-[24px] md:rounded-[32px] border border-[#EAEAEA] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.06)] lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1fr)] lg:items-start"
+          >
+            {/* Left: Pure-White Image Showcase (aligned flush at top, no sticky gap, no gray pillarboxes) */}
+            <div className="flex flex-col gap-2 bg-white p-4 sm:p-5">
+              {/* Top Row: Back Button & Multi-image Counter (aligned with right action bar) */}
+              <div className="flex h-10 items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={onBack}
+                  aria-label="Back to vault"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-[#111111] transition-colors hover:bg-[#F1F1F1]"
+                >
+                  <ArrowLeft className="h-4 w-4" strokeWidth={2.3} />
+                  <span>Back</span>
+                </button>
 
-              {images.length > 1 && (
-                <>
-                  <span className="pointer-events-none absolute right-3 top-3 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-sm tabular-nums">
+                {images.length > 1 && (
+                  <span className="rounded-full bg-[#F1F1F1] px-2.5 py-1 text-[11px] font-bold text-[#111111] tabular-nums">
                     {safeImageIdx + 1} / {images.length}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActiveImageIdx((prev) => (prev - 1 + images.length) % images.length)
-                    }
-                    aria-label="Previous image"
-                    className="absolute left-2.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-opacity hover:bg-black/75 sm:opacity-0 sm:group-hover:opacity-100"
-                  >
-                    <ChevronLeft className="h-5 w-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActiveImageIdx((prev) => (prev + 1) % images.length)
-                    }
-                    aria-label="Next image"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-opacity hover:bg-black/75 sm:opacity-0 sm:group-hover:opacity-100"
-                  >
-                    <ChevronRight className="h-5 w-5" />
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setZoomOpen(true)}
-                aria-label="Zoom image"
-                className="absolute right-3 bottom-3 inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 hover:bg-black/75"
-              >
-                <Maximize2 className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Pixiv-style Thumbnail Strip */}
-            {images.length > 1 && (
-              <div className="flex w-full items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
-                {images.map((url, idx) => (
-                  <button
-                    key={`${idx}_${url.slice(0, 20)}`}
-                    type="button"
-                    onClick={() => setActiveImageIdx(idx)}
-                    aria-label={`View image ${idx + 1} of ${images.length}`}
-                    className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-xl transition-all ${
-                      idx === safeImageIdx
-                        ? 'ring-2 ring-[#111111] opacity-100'
-                        : 'opacity-60 hover:opacity-100'
-                    }`}
-                  >
-                    <img
-                      src={
-                        resolveDisplayUrl(pin.galleryThumbUrls?.[idx] || url) || url
-                      }
-                      alt={`Thumbnail ${idx + 1}`}
-                      className="h-full w-full object-cover"
-                    />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="flex w-full flex-wrap items-center justify-between gap-2 px-1 text-xs text-[#5F5F5F]">
-              <span className="font-mono truncate">
-                {fileSummary || (pin.artworkVariant ? 'Vector study' : 'Saved image')}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {activeImageUrl && (
-                  <button
-                    type="button"
-                    onClick={handleDownloadImage}
-                    className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-[#111111] shadow-sm transition-colors hover:bg-[#EAEAEA]"
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>{images.length > 1 ? `Page ${safeImageIdx + 1}` : 'Image'}</span>
-                  </button>
                 )}
+              </div>
+
+              {/* Centered Image Frame on Pure White Background */}
+              <div className="group relative flex w-full items-center justify-center bg-white">
                 <button
                   type="button"
                   onClick={() => setZoomOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-[#111111] shadow-sm transition-colors hover:bg-[#EAEAEA]"
+                  aria-label={`View full size: ${pin.title}`}
+                  className="relative inline-flex max-w-full items-center justify-center overflow-hidden rounded-[20px] bg-white"
                 >
-                  <Maximize2 className="h-3 w-3" />
-                  <span>Zoom</span>
+                  {activeDisplayUrl ? (
+                    <div
+                      className={`relative inline-flex max-w-full items-center justify-center overflow-hidden rounded-[20px] ${
+                        imgLoading || imgError ? 'min-h-[340px] w-full bg-[#F5F5F5]' : 'bg-white'
+                      }`}
+                      style={
+                        imgLoading || imgError
+                          ? { aspectRatio: String(Math.max(0.55, Math.min(1.6, pin.aspectRatio || 0.75))) }
+                          : undefined
+                      }
+                    >
+                      {imgLoading && !imgError && (
+                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs font-medium text-[#5F5F5F]">
+                          <Loader2 className="h-6 w-6 animate-spin text-[#111111]" />
+                          <span>Loading image...</span>
+                        </div>
+                      )}
+                      {imgError ? (
+                        <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-[#5F5F5F]">
+                          <ImageOff className="h-7 w-7 text-[#888888]" />
+                          <p className="text-xs font-medium">Could not load image from server / B2</p>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setImgError(false);
+                              setImgLoading(true);
+                              setImgRetryKey((k) => k + 1);
+                            }}
+                            className="rounded-full bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#333333]"
+                          >
+                            Retry
+                          </button>
+                        </div>
+                      ) : (
+                        <img
+                          key={`${activeDisplayUrl}_${imgRetryKey}`}
+                          src={activeDisplayUrl}
+                          alt={`${pin.title}${images.length > 1 ? ` — ${safeImageIdx + 1}/${images.length}` : ''}`}
+                          ref={(el) => {
+                            if (el?.complete && el.naturalWidth > 0 && imgLoading) {
+                              setImgLoading(false);
+                            }
+                          }}
+                          onLoad={() => setImgLoading(false)}
+                          onError={() => {
+                            setImgLoading(false);
+                            setImgError(true);
+                          }}
+                          className={`block w-auto max-w-full rounded-[20px] object-contain transition-opacity duration-200 ${
+                            imgLoading ? 'opacity-0' : 'opacity-100'
+                          } ${
+                            images.length > 1 ? 'max-h-[calc(100vh-260px)]' : 'max-h-[calc(100vh-195px)]'
+                          }`}
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="w-full">
+                      <ArtworkCard pin={pin} priority />
+                    </div>
+                  )}
                 </button>
+
+                {images.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveImageIdx((prev) => (prev - 1 + images.length) % images.length)
+                      }
+                      aria-label="Previous image"
+                      className="absolute left-3 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-opacity hover:bg-black/75 sm:opacity-0 sm:group-hover:opacity-100"
+                    >
+                      <ChevronLeft className="h-5 w-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveImageIdx((prev) => (prev + 1) % images.length)
+                      }
+                      aria-label="Next image"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-opacity hover:bg-black/75 sm:opacity-0 sm:group-hover:opacity-100"
+                    >
+                      <ChevronRight className="h-5 w-5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Pixiv-style Thumbnail Strip + Compact File Summary & Actions */}
+              <div className="flex flex-col gap-2.5 border-t border-[#F0F0F0] bg-white pt-2.5">
+                {images.length > 1 && (
+                  <div className="flex w-full items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+                    {images.map((url, idx) => (
+                      <button
+                        key={`${idx}_${url.slice(0, 20)}`}
+                        type="button"
+                        onClick={() => setActiveImageIdx(idx)}
+                        aria-label={`View image ${idx + 1} of ${images.length}`}
+                        className={`relative h-12 w-12 shrink-0 overflow-hidden rounded-xl transition-all ${
+                          idx === safeImageIdx
+                            ? 'ring-2 ring-[#111111] opacity-100'
+                            : 'opacity-60 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={
+                            resolveDisplayUrl(pin.galleryThumbUrls?.[idx] || url) || url
+                          }
+                          alt={`Thumbnail ${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5F5F5F]">
+                  <span className="font-mono truncate">
+                    {fileSummary || (pin.artworkVariant ? 'Vector study' : 'Saved image')}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {activeImageUrl && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadImage}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#F4F4F4] px-3 py-1.5 text-[11px] font-semibold text-[#111111] transition-colors hover:bg-[#E7E7E7]"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{images.length > 1 ? `Page ${safeImageIdx + 1}` : 'Image'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setZoomOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#F4F4F4] px-3 py-1.5 text-[11px] font-semibold text-[#111111] transition-colors hover:bg-[#E7E7E7]"
+                    >
+                      <Maximize2 className="h-3 w-3" />
+                      <span>Zoom</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Right: Structured Prompts, ComfyUI Metadata, Reference Info & Notes */}
-        <div className="flex flex-col p-5 sm:p-6 lg:p-8">
+            {/* Right: Structured Prompts, ComfyUI Metadata, Reference Info & Notes */}
+            <div className="flex flex-col p-4 sm:p-5 lg:p-6">
           {/* Action bar */}
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1">
@@ -646,6 +703,16 @@ export function PinDetailView({
                   <FileText className="h-4 w-4" strokeWidth={2} />
                 )}
                 <span>Obsidian MD</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onEditPin(pin)}
+                aria-label="Edit details"
+                title="Edit details"
+                className="flex h-10 w-10 items-center justify-center rounded-full text-[#111111] transition-colors hover:bg-[#F1F1F1]"
+              >
+                <Pencil className="h-4 w-4" strokeWidth={2} />
               </button>
 
               <div ref={moreRef} className="relative">
@@ -1220,29 +1287,71 @@ export function PinDetailView({
             </form>
           </div>
         </div>
-      </section>
+          </section>
+        </div>
 
-      {/* Related items in vault */}
+        {/* Right Side Column (Desktop xl+): fills beside Detail Card until matching its height */}
+        {sideRelatedPins.length > 0 && (
+          <aside ref={sideAsideRef} aria-label="Related items" className="hidden xl:block min-w-0">
+            <MasonryGrid
+              pins={sideRelatedPins}
+              boards={boards}
+              density="compact"
+              showCaptions={showCaptions}
+              showTypeBadges={showTypeBadges}
+              onOpenPin={onOpenPin}
+              onQuickSave={onQuickSave}
+              onOpenSavePicker={onOpenSavePicker}
+              onCopyPrompt={onCopyPrompt}
+              onToggleFavorite={onToggleLike}
+              onCopyLink={onCopyLink}
+              onHidePin={onHidePin}
+            />
+          </aside>
+        )}
+      </div>
+
+      {/* Full-Width Bottom Related Feed: fills left-to-right across the entire width */}
       {relatedPins.length > 0 && (
-        <section aria-label="Similar in your vault">
-          <h2 className="mb-5 text-center text-[19px] font-bold tracking-tight text-[#111111]">
-            Similar in your vault
-          </h2>
-          <MasonryGrid
-            pins={relatedPins}
-            boards={boards}
-            density={density}
-            showCaptions={showCaptions}
-            showTypeBadges={showTypeBadges}
-            onOpenPin={onOpenPin}
-            onQuickSave={onQuickSave}
-            onOpenSavePicker={onOpenSavePicker}
-            onCopyPrompt={onCopyPrompt}
-            onToggleFavorite={onToggleLike}
-            onCopyLink={onCopyLink}
-            onHidePin={onHidePin}
-          />
-        </section>
+        <>
+          <section aria-label="Similar in your vault" className="xl:hidden">
+            <h2 className="mb-4 text-[17px] font-bold tracking-tight text-[#111111]">
+              Similar in your vault
+            </h2>
+            <MasonryGrid
+              pins={relatedPins}
+              boards={boards}
+              density={density}
+              showCaptions={showCaptions}
+              showTypeBadges={showTypeBadges}
+              onOpenPin={onOpenPin}
+              onQuickSave={onQuickSave}
+              onOpenSavePicker={onOpenSavePicker}
+              onCopyPrompt={onCopyPrompt}
+              onToggleFavorite={onToggleLike}
+              onCopyLink={onCopyLink}
+              onHidePin={onHidePin}
+            />
+          </section>
+          {bottomRelatedPins.length > 0 && (
+            <section aria-label="More in your vault" className="hidden xl:block mt-2">
+              <MasonryGrid
+                pins={bottomRelatedPins}
+                boards={boards}
+                density={density}
+                showCaptions={showCaptions}
+                showTypeBadges={showTypeBadges}
+                onOpenPin={onOpenPin}
+                onQuickSave={onQuickSave}
+                onOpenSavePicker={onOpenSavePicker}
+                onCopyPrompt={onCopyPrompt}
+                onToggleFavorite={onToggleLike}
+                onCopyLink={onCopyLink}
+                onHidePin={onHidePin}
+              />
+            </section>
+          )}
+        </>
       )}
 
       {/* Fullscreen Lightbox */}
