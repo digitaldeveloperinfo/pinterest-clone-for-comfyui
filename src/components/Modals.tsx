@@ -505,6 +505,26 @@ export function SettingsModal({
     <ModalShell title="Vault settings & backup" onClose={onClose} maxWidth="max-w-[460px]">
       <div className="space-y-5">
         <div>
+          <p className="mb-2 text-sm font-semibold text-[#111111]">Appearance</p>
+          <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#F1F1F1] p-1">
+            {(['light', 'dark', 'system'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onUpdateSettings({ theme: mode })}
+                className={`rounded-lg py-2 text-sm font-semibold capitalize transition-colors ${
+                  (settings.theme || 'light') === mode
+                    ? 'bg-white text-[#111111] shadow-sm'
+                    : 'text-[#5F5F5F] hover:text-[#111111]'
+                }`}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
           <p className="mb-2 text-sm font-semibold text-[#111111]">Grid density</p>
           <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#F1F1F1] p-1">
             {(['comfortable', 'compact'] as const).map((mode) => (

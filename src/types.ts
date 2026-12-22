@@ -206,11 +206,13 @@ export type AppView =
   | 'board';
 
 export type GridDensity = 'comfortable' | 'compact';
+export type ThemeMode = 'light' | 'dark' | 'system';
 
 export interface AppSettings {
   gridDensity: GridDensity;
   showPinCaptions: boolean;
   showTypeBadges: boolean;
+  theme?: ThemeMode;
 }
 
 export interface AppState {

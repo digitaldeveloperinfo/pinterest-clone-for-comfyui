@@ -2,27 +2,35 @@ import {
   Compass,
   FolderKanban,
   Home,
+  Moon,
   PlusSquare,
   Settings,
+  Sun,
 } from 'lucide-react';
 import { PinterestLogo } from './PinterestLogo';
 import type { AppView } from '../types';
 
 interface SidebarProps {
   activeView: AppView;
+  isDark: boolean;
   onNavigate: (view: AppView) => void;
+  onToggleTheme: () => void;
   onOpenSettings: () => void;
 }
 
 export function Sidebar({
   activeView,
+  isDark,
   onNavigate,
+  onToggleTheme,
   onOpenSettings,
 }: SidebarProps) {
   const navItemClass = (isActive: boolean) =>
     `group relative flex h-12 w-12 items-center justify-center rounded-xl transition-colors duration-150 ${
       isActive
-        ? 'bg-[#111111] text-white'
+        ? isDark
+          ? 'bg-white! text-[#111111]!'
+          : 'bg-[#111111] text-white'
         : 'text-[#111111] hover:bg-[#F1F1F1]'
     }`;
 
@@ -92,15 +100,33 @@ export function Sidebar({
         </nav>
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenSettings}
-        aria-label="Settings & Backup"
-        className={navItemClass(false)}
-      >
-        <Settings className="h-[22px] w-[22px]" strokeWidth={2} />
-        <span className={tooltipClass}>Settings &amp; Backup</span>
-      </button>
+      <div className="flex flex-col items-center gap-2">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          className={navItemClass(false)}
+        >
+          {isDark ? (
+            <Sun className="h-[22px] w-[22px]" strokeWidth={2} />
+          ) : (
+            <Moon className="h-[22px] w-[22px]" strokeWidth={2} />
+          )}
+          <span className={tooltipClass}>
+            {isDark ? 'Light mode' : 'Dark mode'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Settings & Backup"
+          className={navItemClass(false)}
+        >
+          <Settings className="h-[22px] w-[22px]" strokeWidth={2} />
+          <span className={tooltipClass}>Settings &amp; Backup</span>
+        </button>
+      </div>
     </aside>
   );
 }

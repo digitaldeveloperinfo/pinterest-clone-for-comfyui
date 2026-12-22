@@ -161,6 +161,32 @@ export default function App() {
 
   const isServerMode = Boolean(serverHealth);
 
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const themeMode = state.settings.theme || 'light';
+  const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    try {
+      localStorage.setItem('pinvault_theme', themeMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDark, themeMode]);
+
   // Persist changes to SQLite + encrypted Backblaze B2 (server mode) or IndexedDB (browser mode)
   useEffect(() => {
     if (!hydrated || serverLoadFailed) return;
@@ -731,7 +757,11 @@ export default function App() {
       {/* Desktop Left Rail */}
       <Sidebar
         activeView={activeView}
+        isDark={isDark}
         onNavigate={handleNavigate}
+        onToggleTheme={() =>
+          handleUpdateSettings({ theme: isDark ? 'light' : 'dark' })
+        }
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
