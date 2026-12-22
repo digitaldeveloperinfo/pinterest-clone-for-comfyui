@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -176,6 +177,25 @@ export class EncryptedS3Storage {
     const origType = res.Metadata?.['orig-type'] || 'application/octet-stream';
 
     return { buffer: plain, contentType: origType };
+  }
+
+  async exists(relativeKey: string): Promise<boolean> {
+    const fullKey = this.toFullKey(relativeKey);
+    try {
+      await this.client.send(
+        new HeadObjectCommand({
+          Bucket: this.bucket,
+          Key: fullKey,
+        })
+      );
+      return true;
+    } catch (err: unknown) {
+      const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+      if (e?.name === 'NotFound' || e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   async delete(relativeKey: string): Promise<void> {

@@ -96,6 +96,10 @@ function safeExtFromMime(mimeType: string): string {
   return 'bin';
 }
 
+function sha256Hex(buffer: Buffer): string {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
 function makeMediaUrl(key: string): string {
   const base = `/api/media?key=${encodeURIComponent(key)}`;
   return base;
@@ -113,8 +117,17 @@ async function offloadStringIfNeeded(
   if (value.length < 2048 && !existingKey) {
     return { inline: value, key: undefined };
   }
-  const key = existingKey || `workflows/${crypto.randomUUID()}-${suffix}.enc`;
-  await storage.uploadEncrypted(key, Buffer.from(value, 'utf-8'), 'application/json;charset=utf-8');
+  const buf = Buffer.from(value, 'utf-8');
+  const hash = sha256Hex(buf);
+  const key = `workflows/${hash}-${suffix}.enc`;
+
+  // Content-addressable deduplication: skip uploading if identical workflow JSON already exists in B2
+  const alreadyExists = await storage.exists(key).catch(() => false);
+  if (alreadyExists) {
+    return { inline: undefined, key };
+  }
+
+  await storage.uploadEncrypted(key, buf, 'application/json;charset=utf-8');
   return { inline: undefined, key };
 }
 
@@ -148,10 +161,14 @@ async function offloadImageIfDataUrl(url?: string): Promise<string | undefined> 
   if (!url || !storage || !url.startsWith('data:')) return url;
   const parsed = parseDataUrl(url);
   if (!parsed) return url;
-  const year = new Date().getUTCFullYear();
   const ext = safeExtFromMime(parsed.mimeType);
-  const key = `media/${year}/${crypto.randomUUID()}.${ext}.enc`;
-  await storage.uploadEncrypted(key, parsed.buffer, parsed.mimeType);
+  const hash = sha256Hex(parsed.buffer);
+  const key = `media/${hash}.${ext}.enc`;
+
+  const alreadyExists = await storage.exists(key).catch(() => false);
+  if (!alreadyExists) {
+    await storage.uploadEncrypted(key, parsed.buffer, parsed.mimeType);
+  }
   return makeMediaUrl(key);
 }
 
@@ -361,12 +378,32 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
   try {
     const files = (req.files as Express.Multer.File[] | undefined) || [];
     const results = [];
-    const year = new Date().getUTCFullYear();
 
     for (const file of files) {
       const mimeType = file.mimetype || 'application/octet-stream';
       const ext = safeExtFromMime(mimeType);
-      const key = `media/${year}/${crypto.randomUUID()}.${ext}.enc`;
+      const hash = sha256Hex(file.buffer);
+      const key = `media/${hash}.${ext}.enc`;
+
+      // SHA-256 deduplication: skip re-uploading identical image bytes to Backblaze B2
+      const alreadyExists = await storage.exists(key).catch(() => false);
+      if (alreadyExists) {
+        emitUploadProgress(uploadId, {
+          phase: 'done',
+          loaded: file.buffer.length,
+          total: file.buffer.length,
+          deduplicated: true,
+        });
+        results.push({
+          key,
+          url: makeMediaUrl(key),
+          originalSizeBytes: file.buffer.length,
+          encryptedSizeBytes: file.buffer.length + 32,
+          mimeType,
+          deduplicated: true,
+        });
+        continue;
+      }
 
       emitUploadProgress(uploadId, {
         phase: 'encrypting',
@@ -404,6 +441,7 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
         originalSizeBytes: uploaded.originalSizeBytes,
         encryptedSizeBytes: uploaded.encryptedSizeBytes,
         mimeType,
+        deduplicated: false,
       });
     }
 

@@ -117,6 +117,7 @@ export interface UploadedMediaResult {
   originalSizeBytes: number;
   encryptedSizeBytes: number;
   mimeType: string;
+  deduplicated?: boolean;
 }
 
 export interface UploadProgressEvent {
