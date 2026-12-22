@@ -216,6 +216,7 @@ export interface AppSettings {
 }
 
 export interface AppState {
+  revision?: number;
   pins: Pin[];
   boards: Board[];
   categories?: string[]; // Custom ordered category tabs (excludes built-in 'All')

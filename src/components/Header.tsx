@@ -61,6 +61,7 @@ export function Header({
 }: HeaderProps) {
   const [searchFocused, setSearchFocused] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const accountWrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -73,12 +74,14 @@ export function Header({
       }
       if (accountWrapRef.current && !accountWrapRef.current.contains(target)) {
         setAccountMenuOpen(false);
+        setConfirmReset(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSearchFocused(false);
         setAccountMenuOpen(false);
+        setConfirmReset(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -287,7 +290,10 @@ export function Header({
           type="button"
           aria-label="Vault menu"
           aria-expanded={accountMenuOpen}
-          onClick={() => setAccountMenuOpen((prev) => !prev)}
+          onClick={() => {
+            setAccountMenuOpen((prev) => !prev);
+            setConfirmReset(false);
+          }}
           className="flex h-7 w-7 items-center justify-center rounded-full text-[#5F5F5F] transition-colors hover:bg-[#F1F1F1] hover:text-[#111111]"
         >
           <ChevronDown className="h-4 w-4" strokeWidth={2.5} />
@@ -362,17 +368,42 @@ export function Header({
               <span>Settings &amp; backup</span>
             </button>
             <div className="my-1.5 h-px bg-[#EFEFEF]" />
-            <button
-              type="button"
-              onClick={() => {
-                onResetDemo();
-                setAccountMenuOpen(false);
-              }}
-              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-[#5F5F5F] hover:bg-[#F1F1F1] hover:text-[#111111]"
-            >
-              <RotateCcw className="h-4 w-4" />
-              <span>Restore sample vault</span>
-            </button>
+            {confirmReset ? (
+              <div className="space-y-1.5 rounded-xl bg-[#FDECEE] p-2">
+                <p className="text-[11px] font-semibold text-[#B60000]">
+                  Replace vault with samples &amp; delete uploaded media?
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetDemo();
+                      setConfirmReset(false);
+                      setAccountMenuOpen(false);
+                    }}
+                    className="flex-1 rounded-lg bg-[#B60000] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#910000]"
+                  >
+                    Confirm reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-[#111111]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-[#5F5F5F] hover:bg-[#FDECEE] hover:text-[#B60000]"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Restore sample vault</span>
+              </button>
+            )}
           </div>
         )}
       </div>

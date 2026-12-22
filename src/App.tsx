@@ -106,6 +106,35 @@ export default function App() {
 
   const syncTimerRef = useRef<number | null>(null);
   const skipNextSyncRef = useRef(false);
+  const serverRevisionRef = useRef<number | undefined>(undefined);
+
+  const reloadServerVault = useCallback(async () => {
+    const serverRes = await fetchServerStateResult();
+    skipNextSyncRef.current = true;
+    if (serverRes.ok && Array.isArray(serverRes.state.pins) && Array.isArray(serverRes.state.boards)) {
+      serverRevisionRef.current = serverRes.state.revision ?? 0;
+      setState({
+        ...EMPTY_BOOT_STATE,
+        ...serverRes.state,
+        settings: {
+          ...EMPTY_BOOT_STATE.settings,
+          ...(serverRes.state.settings || {}),
+        },
+        profile: {
+          ...EMPTY_BOOT_STATE.profile,
+          ...(serverRes.state.profile || {}),
+        },
+      });
+      setServerLoadFailed(false);
+      setAuthLocked(false);
+      return true;
+    }
+    setServerLoadFailed(true);
+    if (!serverRes.ok && serverRes.status === 401) {
+      setAuthLocked(true);
+    }
+    return false;
+  }, []);
 
   // Hydrate from Express backend (SQLite + encrypted Backblaze B2) when running, else fallback to IndexedDB
   useEffect(() => {
@@ -119,6 +148,7 @@ export default function App() {
         if (!active) return;
         skipNextSyncRef.current = true;
         if (serverRes.ok && Array.isArray(serverRes.state.pins) && Array.isArray(serverRes.state.boards)) {
+          serverRevisionRef.current = serverRes.state.revision ?? 0;
           setState({
             ...EMPTY_BOOT_STATE,
             ...serverRes.state,
@@ -208,12 +238,39 @@ export default function App() {
     if (isServerMode) {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = window.setTimeout(() => {
-        void saveServerState(state).then((res) => {
-          if (!res?.ok) {
-            setToast({
-              message: 'Failed to sync to server / Backblaze B2 — check VPS logs or upload limit',
-            });
+        const payload: AppState = {
+          ...state,
+          revision: serverRevisionRef.current,
+        };
+        void saveServerState(payload).then((res) => {
+          if (!res.ok) {
+            if (res.conflict) {
+              serverRevisionRef.current = res.revision;
+              skipNextSyncRef.current = true;
+              setState({
+                ...EMPTY_BOOT_STATE,
+                ...res.serverState,
+                settings: {
+                  ...EMPTY_BOOT_STATE.settings,
+                  ...(res.serverState.settings || {}),
+                },
+                profile: {
+                  ...EMPTY_BOOT_STATE.profile,
+                  ...(res.serverState.profile || {}),
+                },
+              });
+              setToast({
+                message: 'Vault was updated on another tab/device — loaded latest version to protect your data.',
+              });
+            } else {
+              setToast({
+                message: 'Failed to sync to server / Backblaze B2 — check VPS logs or upload limit',
+              });
+            }
             return;
+          }
+          if (typeof res.revision === 'number') {
+            serverRevisionRef.current = res.revision;
           }
           if (typeof res.dbSizeBytes === 'number') {
             setServerHealth((prev) => {
@@ -226,7 +283,9 @@ export default function App() {
             const hadDataUrl = state.pins.some(
               (p) =>
                 p.imageUrl?.startsWith('data:') ||
+                p.thumbnailUrl?.startsWith('data:') ||
                 p.galleryUrls?.some((u) => u.startsWith('data:')) ||
+                p.galleryThumbUrls?.some((u) => u.startsWith('data:')) ||
                 (p.comfy?.rawWorkflowJson && p.comfy.rawWorkflowJson.length >= 2048) ||
                 (p.comfy?.rawPromptJson && p.comfy.rawPromptJson.length >= 2048)
             );
@@ -821,6 +880,24 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0">
+          {serverLoadFailed && !authLocked && (
+            <div
+              role="alert"
+              className="mx-3 sm:mx-4 md:mx-5 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FAD6DA] bg-[#FFF5F6] px-4 py-3 text-sm text-[#910000]"
+            >
+              <p className="font-medium">
+                Could not load your vault from the server. Syncing is paused so your existing database is protected.
+              </p>
+              <button
+                type="button"
+                onClick={() => void reloadServerVault()}
+                className="shrink-0 rounded-full bg-[#B60000] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#910000]"
+              >
+                Retry loading vault
+              </button>
+            </div>
+          )}
+
           {/* Home Vault Masonry Feed */}
           {activeView === 'home' && (
             <div className="px-3 sm:px-4 md:px-5 pb-20 md:pb-10">
@@ -1152,7 +1229,7 @@ export default function App() {
               showTypeBadges={state.settings.showTypeBadges}
               onBack={() => setActiveView('profile')}
               onEditBoard={(board) => setBoardModal({ mode: 'edit', board })}
-              onDeleteBoard={(board) => setBoardModal({ mode: 'edit', board })}
+              onDeleteBoard={handleDeleteBoard}
               onShareBoard={(board) => {
                 navigator.clipboard
                   ?.writeText(`${window.location.origin}/#board/${board.id}`)
@@ -1272,6 +1349,7 @@ export default function App() {
               const res = await fetchServerStateResult();
               setUnlockBusy(false);
               if (res.ok && Array.isArray(res.state.pins)) {
+                serverRevisionRef.current = res.state.revision ?? 0;
                 skipNextSyncRef.current = true;
                 setState({
                   ...EMPTY_BOOT_STATE,

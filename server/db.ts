@@ -81,8 +81,30 @@ export class VaultDatabase {
       this.db.exec('ALTER TABLE pins ADD COLUMN gallery_thumb_urls_json TEXT;');
     }
 
-    // Reclaim any bloated WAL file from previous restarts
+    // Reclaim any bloated WAL file from previous restarts & shrink large empty free-page bloat
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    try {
+      const freeRow = this.db.prepare('PRAGMA freelist_count;').get() as
+        | { freelist_count?: number }
+        | undefined;
+      if ((freeRow?.freelist_count || 0) > 100) {
+        this.db.exec('VACUUM;');
+      }
+    } catch {
+      // Ignore optional vacuum failure
+    }
+  }
+
+  public getRevision(): number {
+    try {
+      const row = this.db.prepare("SELECT value FROM kv WHERE key = 'state_revision'").get() as
+        | { value: string }
+        | undefined;
+      const n = Number(row?.value);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    } catch {
+      return 0;
+    }
   }
 
   public isEmpty(): boolean {
@@ -93,7 +115,10 @@ export class VaultDatabase {
 
   public loadState(fallback: AppState): AppState {
     if (this.isEmpty()) {
-      return fallback;
+      return {
+        ...fallback,
+        revision: this.getRevision(),
+      };
     }
 
     const kvRows = this.db.prepare('SELECT key, value FROM kv').all() as Array<{
@@ -169,6 +194,7 @@ export class VaultDatabase {
     }));
 
     return {
+      revision: Number(kv.get('state_revision')) || 0,
       pins,
       boards,
       categories: parseJson<string[] | undefined>(kv.get('categories'), fallback.categories),
@@ -188,12 +214,24 @@ export class VaultDatabase {
     };
   }
 
-  public saveState(state: AppState): void {
-    this.db.exec('BEGIN TRANSACTION');
+  public saveState(state: AppState, expectedRevision?: number): { ok: true; revision: number } | { ok: false; currentRevision: number } {
+    this.db.exec('BEGIN IMMEDIATE TRANSACTION');
     try {
+      const currentRevision = this.getRevision();
+      if (
+        expectedRevision !== undefined &&
+        Number.isFinite(expectedRevision) &&
+        expectedRevision !== currentRevision
+      ) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, currentRevision };
+      }
+
+      const nextRevision = currentRevision + 1;
       const upsertKv = this.db.prepare(
         'INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
       );
+      upsertKv.run('state_revision', String(nextRevision));
       upsertKv.run('profile', JSON.stringify(state.profile));
       upsertKv.run('settings', JSON.stringify(state.settings));
       upsertKv.run('categories', JSON.stringify(state.categories || []));
@@ -264,6 +302,7 @@ export class VaultDatabase {
       });
 
       this.db.exec('COMMIT');
+      return { ok: true, revision: nextRevision };
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;

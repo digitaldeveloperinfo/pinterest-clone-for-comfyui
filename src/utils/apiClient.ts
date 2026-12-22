@@ -93,9 +93,14 @@ export async function loginWithVaultToken(token: string): Promise<boolean> {
   }
 }
 
+export type SaveServerStateResult =
+  | { ok: true; pins?: Pin[]; revision?: number; dbSizeBytes?: number }
+  | { ok: false; conflict: true; revision: number; serverState: AppState }
+  | { ok: false; conflict: false };
+
 export async function saveServerState(
   state: AppState
-): Promise<{ ok: boolean; pins?: Pin[]; dbSizeBytes?: number } | null> {
+): Promise<SaveServerStateResult> {
   try {
     const res = await fetch('/api/state', {
       method: 'PUT',
@@ -103,12 +108,48 @@ export async function saveServerState(
         'Content-Type': 'application/json',
         ...authHeaders(),
       },
+      credentials: 'same-origin',
       body: JSON.stringify(state),
     });
-    if (!res.ok) return null;
-    return (await res.json()) as { ok: boolean; pins?: Pin[]; dbSizeBytes?: number };
+    if (res.status === 409) {
+      const body = (await res.json()) as { revision?: number; serverState?: AppState };
+      if (body?.serverState) {
+        return {
+          ok: false,
+          conflict: true,
+          revision: body.revision ?? 0,
+          serverState: body.serverState,
+        };
+      }
+      return { ok: false, conflict: false };
+    }
+    if (!res.ok) return { ok: false, conflict: false };
+    const data = (await res.json()) as {
+      ok: boolean;
+      pins?: Pin[];
+      revision?: number;
+      dbSizeBytes?: number;
+    };
+    return { ok: true, pins: data.pins, revision: data.revision, dbSizeBytes: data.dbSizeBytes };
   } catch {
-    return null;
+    return { ok: false, conflict: false };
+  }
+}
+
+export async function cleanupOrphanUploadedKeys(keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  try {
+    await fetch('/api/media/cleanup', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify({ keys }),
+    });
+  } catch {
+    // non-fatal cleanup attempt
   }
 }
 
@@ -154,11 +195,18 @@ export interface UploadProgressEvent {
   percent: number; // True end-to-end 0..100: 0-45% browser->server, 45-50% encrypt, 50-100% server->B2
 }
 
-// Instant in-memory preview cache so freshly uploaded images appear at 0ms without re-downloading from B2
+// Instant in-memory preview cache (FIFO-bounded to max 12 entries so RAM cannot bloat unbounded)
+const MAX_LOCAL_PREVIEW_CACHE = 12;
 const localPreviewCache = new Map<string, string>();
 
 export function rememberPreviewUrl(serverUrl: string, localDataUrl: string): void {
   if (!serverUrl || !localDataUrl) return;
+  if (localPreviewCache.has(serverUrl)) {
+    localPreviewCache.delete(serverUrl);
+  } else if (localPreviewCache.size >= MAX_LOCAL_PREVIEW_CACHE) {
+    const oldestKey = localPreviewCache.keys().next().value;
+    if (oldestKey) localPreviewCache.delete(oldestKey);
+  }
   localPreviewCache.set(serverUrl, localDataUrl);
 }
 

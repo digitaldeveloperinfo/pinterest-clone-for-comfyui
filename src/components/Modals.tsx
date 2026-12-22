@@ -619,6 +619,9 @@ export function SettingsModal({
                       ))}
                     </div>
                   )}
+                  <p className="text-[11px] leading-snug text-[#767676]">
+                    Tip: In Backblaze B2 Bucket Lifecycle Settings, select <strong>&ldquo;Keep only the last version of the file&rdquo;</strong> so deleted media and pruned backups don&rsquo;t remain as hidden versions.
+                  </p>
                 </div>
               )}
             </div>

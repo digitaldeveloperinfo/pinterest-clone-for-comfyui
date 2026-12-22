@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ArrowLeft, Lock, Pencil, Share, Trash2 } from 'lucide-react';
 import { MasonryGrid } from './MasonryGrid';
 import type { Board, GridDensity, Pin } from '../types';
@@ -47,6 +48,7 @@ export function BoardDetailView({
   onHidePin,
   onDeletePin,
 }: BoardDetailViewProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const boardPins = board.pinIds
     .map((id) => allPins.find((p) => p.id === id))
     .filter((p): p is Pin => Boolean(p));
@@ -81,14 +83,36 @@ export function BoardDetailView({
             <Pencil className="h-3.5 w-3.5" strokeWidth={2.2} />
             <span>Edit</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onDeleteBoard(board)}
-            aria-label={`Delete board ${board.name}`}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#F1F1F1] text-[#B60000] hover:bg-[#FDECEE]"
-          >
-            <Trash2 className="h-4 w-4" strokeWidth={2.2} />
-          </button>
+          {confirmDelete ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  onDeleteBoard(board);
+                }}
+                className="rounded-full bg-[#B60000] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#910000]"
+              >
+                Confirm delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(false)}
+                className="rounded-full bg-[#F1F1F1] px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#E2E2E2]"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              aria-label={`Delete board ${board.name}`}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-[#F1F1F1] text-[#B60000] hover:bg-[#FDECEE]"
+            >
+              <Trash2 className="h-4 w-4" strokeWidth={2.2} />
+            </button>
+          )}
         </div>
       </div>
 

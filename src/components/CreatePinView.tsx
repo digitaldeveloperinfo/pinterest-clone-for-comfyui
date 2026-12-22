@@ -34,6 +34,7 @@ import {
   parseImageFile,
 } from '../utils/comfyParser';
 import {
+  cleanupOrphanUploadedKeys,
   dataUrlToBlob,
   generateWebpThumbnailBlob,
   rememberPreviewUrl,
@@ -54,6 +55,7 @@ import type {
 
 type DraftGalleryItem = {
   url: string;
+  thumbUrl?: string; // Keep each slide's thumbnail coupled to the slide across reorder/delete/cover change
   rawFile?: File; // Original File kept in memory for zero-bloat multipart upload
   sha256?: string;
   fileInfo?: FileInfo;
@@ -166,8 +168,12 @@ export function CreatePinView({
       const pos = slideMeta?.positivePrompt ?? (i === 0 ? initialPin.positivePrompt : undefined);
       const neg = slideMeta?.negativePrompt ?? (i === 0 ? initialPin.negativePrompt : undefined);
       const cf = slideMeta?.comfy ?? (i === 0 ? initialPin.comfy : undefined);
+      const thumbUrl =
+        initialPin.galleryThumbUrls?.[i] || (i === 0 ? initialPin.thumbnailUrl : undefined);
       return {
         url,
+        thumbUrl,
+        sha256: extractMediaHashFromUrl(url) || undefined,
         fileInfo,
         positivePrompt: pos,
         negativePrompt: neg,
@@ -649,9 +655,53 @@ export function CreatePinView({
       setErrors((prev) => ({ ...prev, media: 'Enter a valid http:// or https:// image URL.' }));
       return;
     }
+
+    const dupInVault = existingPins.find(
+      (p) => p.id !== initialPin?.id && (p.imageUrl === trimmed || p.galleryUrls?.includes(trimmed))
+    );
+    if (dupInVault) {
+      setErrors((prev) => ({
+        ...prev,
+        media: `Image URL already exists in your vault ("${dupInVault.title}").`,
+      }));
+      setParseStatus({
+        kind: 'warning',
+        text: `Image URL already exists in your vault ("${dupInVault.title}").`,
+        duplicatePin: dupInVault,
+      });
+      return;
+    }
+
+    if (galleryItems.some((g) => g.url === trimmed)) {
+      setErrors((prev) => ({ ...prev, media: 'That image URL is already in this post.' }));
+      return;
+    }
+
+    const targetIdx = galleryItems.length;
     setGalleryItems((prev) => [...prev, { url: trimmed }]);
     setImageUrlInput('');
     setErrors((prev) => ({ ...prev, media: undefined }));
+
+    // Measure natural aspect ratio asynchronously for clean masonry layout
+    const probe = new Image();
+    probe.onload = () => {
+      const w = probe.naturalWidth;
+      const h = probe.naturalHeight;
+      if (w > 0 && h > 0) {
+        setGalleryItems((prev) =>
+          prev.map((item, i) =>
+            i === targetIdx && item.url === trimmed
+              ? { ...item, fileInfo: { ...item.fileInfo, width: w, height: h } }
+              : item
+          )
+        );
+        if (targetIdx === 0) {
+          const ratio = Math.min(1.6, Math.max(0.5, w / h));
+          setAspectRatio(Number(ratio.toFixed(3)));
+        }
+      }
+    };
+    probe.src = trimmed;
   };
 
   const handleRemoveGalleryItem = (idx: number) => {
@@ -816,9 +866,8 @@ export function CreatePinView({
 
     // Real-time byte-accurate multipart upload to server -> AES-256-GCM -> Backblaze B2
     const finalUrls = syncedGallery.map((g) => g.url);
-    const finalThumbUrls: string[] = syncedGallery.map(
-      (g, i) => initialPin?.galleryThumbUrls?.[i] || (i === 0 ? initialPin?.thumbnailUrl || '' : '')
-    );
+    const finalThumbUrls: string[] = syncedGallery.map((g) => g.thumbUrl || '');
+    const uploadedKeysThisRun: string[] = [];
     const pendingUploads = serverUploadEnabled
       ? syncedGallery
           .map((item, idx) => ({ item, idx }))
@@ -880,6 +929,10 @@ export function CreatePinView({
             }
           );
 
+          if (!uploaded.deduplicated && uploaded.key) {
+            uploadedKeysThisRun.push(uploaded.key);
+          }
+
           // Cache local preview URL so PinDetailView displays instantaneously at 0ms!
           const localPreview = syncedGallery[entry.idx]?.url;
           if (localPreview && localPreview.startsWith('data:')) {
@@ -903,6 +956,9 @@ export function CreatePinView({
                   () => {},
                   'thumb'
                 );
+                if (!thumbUpload.deduplicated && thumbUpload.key) {
+                  uploadedKeysThisRun.push(thumbUpload.key);
+                }
                 finalThumbUrls[entry.idx] = thumbUpload.url;
                 rememberPreviewUrl(thumbUpload.url, localPreview);
               } catch {
@@ -923,6 +979,10 @@ export function CreatePinView({
           detail: `${formatFileSize(totalBytes)} uploaded & encrypted`,
         });
       } catch (err) {
+        // Clean up any newly uploaded B2 objects from this aborted/failed batch so no orphans remain
+        if (uploadedKeysThisRun.length > 0) {
+          void cleanupOrphanUploadedKeys(uploadedKeysThisRun);
+        }
         setUploadState({
           active: false,
           percent: 0,

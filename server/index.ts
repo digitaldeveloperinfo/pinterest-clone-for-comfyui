@@ -49,6 +49,7 @@ if (s3Config) {
 
 const vaultDb = new VaultDatabase();
 let lastBackupAt: string | null = null;
+let lastBackedUpRevision: number | null = null;
 let backupInProgress = false;
 
 const EMPTY_FALLBACK_STATE: AppState = {
@@ -180,7 +181,10 @@ async function offloadComfyRaw(comfy?: ComfyMetadata): Promise<ComfyMetadata | u
   return next;
 }
 
-async function offloadImageIfDataUrl(url?: string): Promise<string | undefined> {
+async function offloadImageIfDataUrl(
+  url?: string,
+  folder: 'media' | 'thumbs' = 'media'
+): Promise<string | undefined> {
   if (!url || !storage || !url.startsWith('data:')) return url;
   const parsed = parseDataUrl(url);
   if (!parsed) return undefined;
@@ -190,7 +194,7 @@ async function offloadImageIfDataUrl(url?: string): Promise<string | undefined> 
   }
   const ext = safeExtFromMime(verifiedMime);
   const hash = sha256Hex(parsed.buffer);
-  const key = `media/${hash}.${ext}.enc`;
+  const key = `${folder}/${hash}.${ext}.enc`;
 
   const alreadyExists = await storage.exists(key).catch(() => false);
   if (!alreadyExists) {
@@ -206,13 +210,25 @@ async function offloadPinLargeAssets(pin: Pin): Promise<Pin> {
   if (next.galleryUrls && next.galleryUrls.length > 0) {
     const updatedGallery: string[] = [];
     for (const u of next.galleryUrls) {
-      const offloaded = await offloadImageIfDataUrl(u);
+      const offloaded = await offloadImageIfDataUrl(u, 'media');
       updatedGallery.push(offloaded || u);
     }
     next.galleryUrls = updatedGallery;
     next.imageUrl = updatedGallery[0];
   } else {
-    next.imageUrl = await offloadImageIfDataUrl(next.imageUrl);
+    next.imageUrl = await offloadImageIfDataUrl(next.imageUrl, 'media');
+  }
+
+  if (next.galleryThumbUrls && next.galleryThumbUrls.length > 0) {
+    const updatedThumbs: string[] = [];
+    for (const t of next.galleryThumbUrls) {
+      const offloaded = await offloadImageIfDataUrl(t, 'thumbs');
+      if (offloaded) updatedThumbs.push(offloaded);
+    }
+    next.galleryThumbUrls = updatedThumbs.length > 0 ? updatedThumbs : undefined;
+    next.thumbnailUrl = updatedThumbs[0] || (await offloadImageIfDataUrl(next.thumbnailUrl, 'thumbs'));
+  } else if (next.thumbnailUrl) {
+    next.thumbnailUrl = await offloadImageIfDataUrl(next.thumbnailUrl, 'thumbs');
   }
 
   next.comfy = await offloadComfyRaw(next.comfy);
@@ -262,10 +278,16 @@ function collectPinObjectKeys(pin?: Pin): string[] {
 
 async function runScheduledBackup(reason: string): Promise<void> {
   if (!storage || backupInProgress) return;
+  const currentRev = vaultDb.getRevision();
+  // Skip redundant scheduled uploads if vault state hasn't changed since last backup
+  if (reason === 'schedule' && lastBackupAt && lastBackedUpRevision === currentRev) {
+    return;
+  }
   backupInProgress = true;
   try {
     const result = await vaultDb.backupToS3(storage, BACKUP_RETENTION_COUNT);
     lastBackupAt = result.timestamp;
+    lastBackedUpRevision = vaultDb.getRevision();
     console.log(
       `[Backup:${reason}] Uploaded ${result.key} (${result.sizeBytes} bytes, encrypted). Pruned ${result.deletedKeys.length} old backup(s).`
     );
@@ -365,6 +387,22 @@ app.put('/api/state', requireAuth, async (req, res) => {
     }
 
     const previousState = vaultDb.loadState(EMPTY_FALLBACK_STATE);
+    const expectedRevision =
+      typeof incoming.revision === 'number' && Number.isFinite(incoming.revision)
+        ? incoming.revision
+        : undefined;
+
+    if (
+      expectedRevision !== undefined &&
+      expectedRevision !== (previousState.revision ?? 0)
+    ) {
+      res.status(409).json({
+        error: 'Vault state conflict: newer changes exist on server.',
+        revision: previousState.revision ?? 0,
+        serverState: previousState,
+      });
+      return;
+    }
 
     // Sanitize URLs and offload any base64 images & raw ComfyUI workflow JSON blobs to encrypted Backblaze B2
     const cleanedPins: Pin[] = [];
@@ -378,7 +416,16 @@ app.put('/api/state', requireAuth, async (req, res) => {
       pins: cleanedPins,
     };
 
-    vaultDb.saveState(nextState);
+    const saveRes = vaultDb.saveState(nextState, expectedRevision);
+    if (!saveRes.ok) {
+      const latestState = vaultDb.loadState(EMPTY_FALLBACK_STATE);
+      res.status(409).json({
+        error: 'Vault state conflict: newer changes exist on server.',
+        revision: latestState.revision ?? 0,
+        serverState: latestState,
+      });
+      return;
+    }
 
     // Clean up deleted objects from B2 so the bucket doesn't accumulate orphan files
     if (storage) {
@@ -393,7 +440,12 @@ app.put('/api/state', requireAuth, async (req, res) => {
       }
     }
 
-    res.json({ ok: true, pins: cleanedPins, dbSizeBytes: vaultDb.getDatabaseSizeBytes() });
+    res.json({
+      ok: true,
+      revision: saveRes.revision,
+      pins: cleanedPins,
+      dbSizeBytes: vaultDb.getDatabaseSizeBytes(),
+    });
   } catch (err) {
     console.error('[PUT /api/state]', err);
     res.status(500).json({ error: 'Failed to save vault state' });
@@ -408,6 +460,10 @@ function emitUploadProgress(uploadId: string | undefined, payload: Record<string
   const client = uploadProgressClients.get(uploadId);
   if (!client || client.writableEnded) return;
   client.write(`data: ${JSON.stringify(payload)}\n\n`);
+  if (payload.phase === 'done' || payload.phase === 'error') {
+    uploadProgressClients.delete(uploadId);
+    client.end();
+  }
 }
 
 app.get('/api/media/upload-progress/:uploadId', requireAuth, (req, res) => {
@@ -419,6 +475,7 @@ app.get('/api/media/upload-progress/:uploadId', requireAuth, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
   uploadProgressClients.set(uploadId, res);
 
@@ -524,6 +581,38 @@ app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req
   }
 });
 
+// Rollback helper: deletes freshly uploaded keys ONLY if no saved pin in SQLite references them
+app.post('/api/media/cleanup', requireAuth, async (req, res) => {
+  if (!storage) {
+    res.json({ deleted: [] });
+    return;
+  }
+  const keys = Array.isArray(req.body?.keys)
+    ? req.body.keys.filter((k: unknown): k is string => typeof k === 'string')
+    : [];
+  const savedState = vaultDb.loadState(EMPTY_FALLBACK_STATE);
+  const activeKeys = new Set(savedState.pins.flatMap((p) => collectPinObjectKeys(p)));
+  const deleted: string[] = [];
+
+  for (const key of keys) {
+    if (
+      !key ||
+      (!key.startsWith('media/') && !key.startsWith('thumbs/')) ||
+      key.includes('..') ||
+      activeKeys.has(key)
+    ) {
+      continue;
+    }
+    try {
+      await storage.delete(key);
+      deleted.push(key);
+    } catch {
+      // ignore individual cleanup failures
+    }
+  }
+  res.json({ deleted });
+});
+
 app.get('/api/media', requireAuth, async (req, res) => {
   if (!storage) {
     res.status(503).json({ error: 'S3 storage is not configured.' });
@@ -612,6 +701,7 @@ app.post('/api/backups/run', requireAuth, async (_req, res) => {
   try {
     const result = await vaultDb.backupToS3(storage, BACKUP_RETENTION_COUNT);
     lastBackupAt = result.timestamp;
+    lastBackedUpRevision = vaultDb.getRevision();
     const backups = await storage.list('backups/');
     res.json({ ok: true, result, backups, retentionCount: BACKUP_RETENTION_COUNT });
   } catch (err) {
