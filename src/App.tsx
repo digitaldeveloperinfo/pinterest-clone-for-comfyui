@@ -159,6 +159,8 @@ export default function App() {
     };
   }, []);
 
+  const isServerMode = Boolean(serverHealth);
+
   // Persist changes to SQLite + encrypted Backblaze B2 (server mode) or IndexedDB (browser mode)
   useEffect(() => {
     if (!hydrated || serverLoadFailed) return;
@@ -166,7 +168,7 @@ export default function App() {
       skipNextSyncRef.current = false;
       return;
     }
-    if (serverHealth) {
+    if (isServerMode) {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = window.setTimeout(() => {
         void saveServerState(state).then((res) => {
@@ -177,9 +179,10 @@ export default function App() {
             return;
           }
           if (typeof res.dbSizeBytes === 'number') {
-            setServerHealth((prev) =>
-              prev ? { ...prev, dbSizeBytes: res.dbSizeBytes! } : prev
-            );
+            setServerHealth((prev) => {
+              if (!prev || prev.dbSizeBytes === res.dbSizeBytes) return prev;
+              return { ...prev, dbSizeBytes: res.dbSizeBytes! };
+            });
           }
           // Replace offloaded base64 data URLs / large raw JSON blobs with B2 keys so we don't re-upload on next edit
           if (res.pins) {
@@ -197,10 +200,12 @@ export default function App() {
           }
         });
       }, 350);
-      return;
+      return () => {
+        if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      };
     }
     void saveVaultStateToDb(state);
-  }, [state, hydrated, serverHealth, serverLoadFailed]);
+  }, [state, hydrated, isServerMode, serverLoadFailed]);
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, onAction?: () => void) => {

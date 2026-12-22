@@ -80,6 +80,9 @@ export class VaultDatabase {
     if (!colNames.has('gallery_thumb_urls_json')) {
       this.db.exec('ALTER TABLE pins ADD COLUMN gallery_thumb_urls_json TEXT;');
     }
+
+    // Reclaim any bloated WAL file from previous restarts
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   }
 
   public isEmpty(): boolean {
