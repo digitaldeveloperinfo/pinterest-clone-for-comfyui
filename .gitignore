@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+data/
+*.db
+*.db-wal
+*.db-shm
+.aistudio/
+pinterest.zip
+.DS_Store
+*.log
+.env*
+!.env.example

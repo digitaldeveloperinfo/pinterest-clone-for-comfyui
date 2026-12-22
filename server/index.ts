@@ -1,0 +1,463 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import { parseEncryptionKey } from './crypto.ts';
+import { VaultDatabase } from './db.ts';
+import { EncryptedS3Storage, loadS3Config } from './s3.ts';
+import type { AppState, ComfyMetadata, Pin } from '../src/types.ts';
+
+const PORT = Number(process.env.PORT || 3001);
+const BACKUP_RETENTION_COUNT = Math.max(
+  1,
+  Math.min(20, Number(process.env.BACKUP_RETENTION_COUNT || 5))
+);
+const BACKUP_INTERVAL_HOURS = Math.max(
+  1,
+  Number(process.env.BACKUP_INTERVAL_HOURS || 24)
+);
+const VAULT_API_TOKEN = process.env.VAULT_API_TOKEN?.trim() || '';
+
+const s3Config = loadS3Config();
+let storage: EncryptedS3Storage | null = null;
+
+if (s3Config) {
+  const encKey = parseEncryptionKey(process.env.ENCRYPTION_KEY);
+  storage = new EncryptedS3Storage(s3Config, encKey);
+  console.log(
+    `[PinVault] Backblaze B2 S3 connected (bucket=${s3Config.bucket}, prefix=${s3Config.prefix || '/'}, encryption=AES-256-GCM)`
+  );
+} else {
+  console.warn(
+    '[PinVault] S3 credentials incomplete — running SQLite only until S3_* and ENCRYPTION_KEY are set in .env'
+  );
+}
+
+const vaultDb = new VaultDatabase();
+let lastBackupAt: string | null = null;
+let backupInProgress = false;
+
+const EMPTY_FALLBACK_STATE: AppState = {
+  pins: [],
+  boards: [],
+  categories: [
+    'Portrait',
+    'Anime',
+    'Architecture',
+    'Interior Design',
+    'Fashion',
+    'Landscape',
+    'Photography',
+    'Concept Art',
+    'Character',
+    'Food',
+    'Product',
+    'Other',
+  ],
+  profile: {
+    name: 'My Prompt Vault',
+    username: 'localvault',
+    bio: 'Self-hosted ComfyUI & Visual Prompt Vault backed by Backblaze B2 (AES-256-GCM encrypted) + SQLite.',
+    avatarInitials: 'PV',
+    avatarBg: '#111111',
+    followers: 0,
+    following: 0,
+  },
+  followingIds: [],
+  hiddenPinIds: [],
+  recentSearches: [],
+  notifications: [],
+  messageThreads: [],
+  settings: {
+    gridDensity: 'comfortable',
+    showPinCaptions: true,
+    showTypeBadges: true,
+  },
+};
+
+function parseDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  return {
+    mimeType: match[1] || 'application/octet-stream',
+    buffer: Buffer.from(match[2], 'base64'),
+  };
+}
+
+function safeExtFromMime(mimeType: string): string {
+  if (mimeType.includes('png')) return 'png';
+  if (mimeType.includes('jpeg') || mimeType.includes('jpg')) return 'jpg';
+  if (mimeType.includes('webp')) return 'webp';
+  if (mimeType.includes('gif')) return 'gif';
+  if (mimeType.includes('json')) return 'json';
+  if (mimeType.includes('text')) return 'txt';
+  return 'bin';
+}
+
+function makeMediaUrl(key: string): string {
+  const base = `/api/media?key=${encodeURIComponent(key)}`;
+  return base;
+}
+
+async function offloadStringIfNeeded(
+  value: string | undefined,
+  existingKey: string | undefined,
+  suffix: string
+): Promise<{ inline?: string; key?: string }> {
+  if (!storage || !value) {
+    return { inline: value, key: existingKey };
+  }
+  // Keep small strings inline only if under 2KB; offload all larger raw JSONs to B2 encrypted
+  if (value.length < 2048 && !existingKey) {
+    return { inline: value, key: undefined };
+  }
+  const key = existingKey || `workflows/${crypto.randomUUID()}-${suffix}.enc`;
+  await storage.uploadEncrypted(key, Buffer.from(value, 'utf-8'), 'application/json;charset=utf-8');
+  return { inline: undefined, key };
+}
+
+async function offloadComfyRaw(comfy?: ComfyMetadata): Promise<ComfyMetadata | undefined> {
+  if (!comfy || !storage) return comfy;
+  const next: ComfyMetadata = { ...comfy };
+
+  if (next.rawPromptJson) {
+    const res = await offloadStringIfNeeded(next.rawPromptJson, next.rawPromptKey, 'prompt');
+    next.rawPromptJson = res.inline;
+    next.rawPromptKey = res.key;
+  }
+  if (next.rawWorkflowJson) {
+    const res = await offloadStringIfNeeded(next.rawWorkflowJson, next.rawWorkflowKey, 'workflow');
+    next.rawWorkflowJson = res.inline;
+    next.rawWorkflowKey = res.key;
+  }
+  if (next.rawParametersText) {
+    const res = await offloadStringIfNeeded(
+      next.rawParametersText,
+      next.rawParametersKey,
+      'params'
+    );
+    next.rawParametersText = res.inline;
+    next.rawParametersKey = res.key;
+  }
+  return next;
+}
+
+async function offloadImageIfDataUrl(url?: string): Promise<string | undefined> {
+  if (!url || !storage || !url.startsWith('data:')) return url;
+  const parsed = parseDataUrl(url);
+  if (!parsed) return url;
+  const year = new Date().getUTCFullYear();
+  const ext = safeExtFromMime(parsed.mimeType);
+  const key = `media/${year}/${crypto.randomUUID()}.${ext}.enc`;
+  await storage.uploadEncrypted(key, parsed.buffer, parsed.mimeType);
+  return makeMediaUrl(key);
+}
+
+async function offloadPinLargeAssets(pin: Pin): Promise<Pin> {
+  if (!storage) return pin;
+  const next: Pin = { ...pin };
+
+  if (next.galleryUrls && next.galleryUrls.length > 0) {
+    const updatedGallery: string[] = [];
+    for (const u of next.galleryUrls) {
+      const offloaded = await offloadImageIfDataUrl(u);
+      updatedGallery.push(offloaded || u);
+    }
+    next.galleryUrls = updatedGallery;
+    next.imageUrl = updatedGallery[0];
+  } else {
+    next.imageUrl = await offloadImageIfDataUrl(next.imageUrl);
+  }
+
+  next.comfy = await offloadComfyRaw(next.comfy);
+
+  if (next.galleryMeta && next.galleryMeta.length > 0) {
+    const updatedMeta = [];
+    for (const m of next.galleryMeta) {
+      updatedMeta.push({
+        ...m,
+        comfy: await offloadComfyRaw(m.comfy),
+      });
+    }
+    next.galleryMeta = updatedMeta;
+  }
+
+  return next;
+}
+
+function collectPinObjectKeys(pin?: Pin): string[] {
+  if (!pin) return [];
+  const keys = new Set<string>();
+  const pullMediaKey = (url?: string) => {
+    if (!url || !url.startsWith('/api/media?')) return;
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      const k = parsed.searchParams.get('key');
+      if (k) keys.add(k);
+    } catch {
+      // ignore
+    }
+  };
+
+  pullMediaKey(pin.imageUrl);
+  for (const u of pin.galleryUrls || []) pullMediaKey(u);
+  if (pin.comfy?.rawPromptKey) keys.add(pin.comfy.rawPromptKey);
+  if (pin.comfy?.rawWorkflowKey) keys.add(pin.comfy.rawWorkflowKey);
+  if (pin.comfy?.rawParametersKey) keys.add(pin.comfy.rawParametersKey);
+  for (const m of pin.galleryMeta || []) {
+    if (m.comfy?.rawPromptKey) keys.add(m.comfy.rawPromptKey);
+    if (m.comfy?.rawWorkflowKey) keys.add(m.comfy.rawWorkflowKey);
+    if (m.comfy?.rawParametersKey) keys.add(m.comfy.rawParametersKey);
+  }
+  return Array.from(keys);
+}
+
+async function runScheduledBackup(reason: string): Promise<void> {
+  if (!storage || backupInProgress) return;
+  backupInProgress = true;
+  try {
+    const result = await vaultDb.backupToS3(storage, BACKUP_RETENTION_COUNT);
+    lastBackupAt = result.timestamp;
+    console.log(
+      `[Backup:${reason}] Uploaded ${result.key} (${result.sizeBytes} bytes, encrypted). Pruned ${result.deletedKeys.length} old backup(s).`
+    );
+  } catch (err) {
+    console.error(`[Backup:${reason}] Failed:`, err);
+  } finally {
+    backupInProgress = false;
+  }
+}
+
+const app = express();
+app.use(express.json({ limit: '60mb' }));
+
+// Optional bearer token middleware when VAULT_API_TOKEN is configured
+function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  if (!VAULT_API_TOKEN) {
+    next();
+    return;
+  }
+  const authHeader = req.headers.authorization || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  if (bearer === VAULT_API_TOKEN || queryToken === VAULT_API_TOKEN) {
+    next();
+    return;
+  }
+  res.status(401).json({ error: 'Unauthorized' });
+}
+
+// Memory-only multer (zero temp files on VPS disk!)
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 40 * 1024 * 1024 },
+});
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    mode: storage ? 's3-sqlite' : 'sqlite-only',
+    encryption: storage ? 'aes-256-gcm' : 'none',
+    bucket: s3Config?.bucket || null,
+    retentionCount: BACKUP_RETENTION_COUNT,
+    backupIntervalHours: BACKUP_INTERVAL_HOURS,
+    dbSizeBytes: vaultDb.getDatabaseSizeBytes(),
+    lastBackupAt,
+    authRequired: Boolean(VAULT_API_TOKEN),
+  });
+});
+
+app.get('/api/state', requireAuth, (_req, res) => {
+  try {
+    const state = vaultDb.loadState(EMPTY_FALLBACK_STATE);
+    res.json(state);
+  } catch (err) {
+    console.error('[GET /api/state]', err);
+    res.status(500).json({ error: 'Failed to load vault state' });
+  }
+});
+
+app.put('/api/state', requireAuth, async (req, res) => {
+  try {
+    const incoming = req.body as AppState;
+    if (!incoming || !Array.isArray(incoming.pins) || !Array.isArray(incoming.boards)) {
+      res.status(400).json({ error: 'Invalid vault state payload' });
+      return;
+    }
+
+    const previousState = vaultDb.loadState(EMPTY_FALLBACK_STATE);
+
+    // Offload any base64 images & raw ComfyUI workflow JSON blobs to encrypted Backblaze B2
+    const cleanedPins: Pin[] = [];
+    for (const pin of incoming.pins) {
+      cleanedPins.push(await offloadPinLargeAssets(pin));
+    }
+
+    const nextState: AppState = {
+      ...EMPTY_FALLBACK_STATE,
+      ...incoming,
+      pins: cleanedPins,
+    };
+
+    vaultDb.saveState(nextState);
+
+    // Clean up deleted objects from B2 so the bucket doesn't accumulate orphan files
+    if (storage) {
+      const nextKeys = new Set(cleanedPins.flatMap((p) => collectPinObjectKeys(p)));
+      const prevKeys = new Set(previousState.pins.flatMap((p) => collectPinObjectKeys(p)));
+      for (const oldKey of prevKeys) {
+        if (!nextKeys.has(oldKey)) {
+          storage.delete(oldKey).catch((err) => {
+            console.warn(`[S3 cleanup] Failed to delete orphan ${oldKey}:`, err);
+          });
+        }
+      }
+    }
+
+    res.json({ ok: true, pins: cleanedPins, dbSizeBytes: vaultDb.getDatabaseSizeBytes() });
+  } catch (err) {
+    console.error('[PUT /api/state]', err);
+    res.status(500).json({ error: 'Failed to save vault state' });
+  }
+});
+
+app.post('/api/media/upload', requireAuth, upload.array('files', 20), async (req, res) => {
+  if (!storage) {
+    res.status(503).json({ error: 'Backblaze B2 S3 storage is not configured.' });
+    return;
+  }
+  try {
+    const files = (req.files as Express.Multer.File[] | undefined) || [];
+    const results = [];
+    const year = new Date().getUTCFullYear();
+
+    for (const file of files) {
+      const mimeType = file.mimetype || 'application/octet-stream';
+      const ext = safeExtFromMime(mimeType);
+      const key = `media/${year}/${crypto.randomUUID()}.${ext}.enc`;
+      const uploaded = await storage.uploadEncrypted(key, file.buffer, mimeType);
+      results.push({
+        key: uploaded.key,
+        url: makeMediaUrl(uploaded.key),
+        originalSizeBytes: uploaded.originalSizeBytes,
+        encryptedSizeBytes: uploaded.encryptedSizeBytes,
+        mimeType,
+      });
+    }
+
+    res.json({ files: results });
+  } catch (err) {
+    console.error('[POST /api/media/upload]', err);
+    res.status(500).json({ error: 'Failed to encrypt & upload file(s) to B2.' });
+  }
+});
+
+app.get('/api/media', requireAuth, async (req, res) => {
+  if (!storage) {
+    res.status(503).json({ error: 'S3 storage is not configured.' });
+    return;
+  }
+  const key = typeof req.query.key === 'string' ? req.query.key : '';
+  if (!key || !key.startsWith('media/') || key.includes('..')) {
+    res.status(400).json({ error: 'Invalid media key.' });
+    return;
+  }
+  try {
+    const { buffer, contentType } = await storage.downloadDecrypted(key);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.send(buffer);
+  } catch (err) {
+    console.error('[GET /api/media]', key, err);
+    res.status(404).json({ error: 'Media not found or failed to decrypt.' });
+  }
+});
+
+app.get('/api/raw', requireAuth, async (req, res) => {
+  if (!storage) {
+    res.status(503).json({ error: 'S3 storage is not configured.' });
+    return;
+  }
+  const key = typeof req.query.key === 'string' ? req.query.key : '';
+  if (!key || !key.startsWith('workflows/') || key.includes('..')) {
+    res.status(400).json({ error: 'Invalid workflow key.' });
+    return;
+  }
+  try {
+    const { buffer } = await storage.downloadDecrypted(key);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.send(buffer.toString('utf-8'));
+  } catch (err) {
+    console.error('[GET /api/raw]', key, err);
+    res.status(404).json({ error: 'Workflow metadata not found.' });
+  }
+});
+
+app.get('/api/backups', requireAuth, async (_req, res) => {
+  if (!storage) {
+    res.json({ backups: [], retentionCount: BACKUP_RETENTION_COUNT, lastBackupAt });
+    return;
+  }
+  try {
+    const backups = await storage.list('backups/');
+    res.json({
+      backups,
+      retentionCount: BACKUP_RETENTION_COUNT,
+      backupIntervalHours: BACKUP_INTERVAL_HOURS,
+      lastBackupAt: backups[0]?.lastModified || lastBackupAt,
+    });
+  } catch (err) {
+    console.error('[GET /api/backups]', err);
+    res.status(500).json({ error: 'Failed to list backups in B2.' });
+  }
+});
+
+app.post('/api/backups/run', requireAuth, async (_req, res) => {
+  if (!storage) {
+    res.status(503).json({ error: 'Backblaze B2 S3 storage is not configured.' });
+    return;
+  }
+  if (backupInProgress) {
+    res.status(409).json({ error: 'Backup is already running.' });
+    return;
+  }
+  backupInProgress = true;
+  try {
+    const result = await vaultDb.backupToS3(storage, BACKUP_RETENTION_COUNT);
+    lastBackupAt = result.timestamp;
+    const backups = await storage.list('backups/');
+    res.json({ ok: true, result, backups, retentionCount: BACKUP_RETENTION_COUNT });
+  } catch (err) {
+    console.error('[POST /api/backups/run]', err);
+    res.status(500).json({ error: 'Backup failed.' });
+  } finally {
+    backupInProgress = false;
+  }
+});
+
+// Serve built Vite frontend in production
+const distDir = path.resolve('./dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('/{*splat}', (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+app.listen(PORT, () => {
+  console.log(`[PinVault] Server listening on http://localhost:${PORT}`);
+  if (storage) {
+    const intervalMs = BACKUP_INTERVAL_HOURS * 60 * 60 * 1000;
+    const timer = setInterval(() => {
+      void runScheduledBackup('schedule');
+    }, intervalMs);
+    timer.unref();
+
+    if (process.env.BACKUP_ON_START === 'true') {
+      void runScheduledBackup('startup');
+    }
+  }
+});

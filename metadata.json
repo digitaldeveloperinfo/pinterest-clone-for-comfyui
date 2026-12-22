@@ -1,0 +1,6 @@
+{
+  "name": "Pinterest",
+  "description": "Discover recipes, home ideas, architecture, style inspiration, art prints, and other ideas to try.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
