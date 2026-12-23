@@ -511,10 +511,10 @@ export function PinDetailView({
           <section
             ref={detailCardRef}
             aria-label={pin.title}
-            className="mb-6 grid grid-cols-1 overflow-hidden rounded-[24px] md:rounded-[32px] border border-[#EAEAEA] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.06)] lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1fr)] lg:items-start"
+            className="mb-6 grid grid-cols-1 overflow-clip rounded-[24px] md:rounded-[32px] border border-[#EAEAEA] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.06)] lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1fr)] lg:items-start"
           >
-            {/* Left: Pure-White Image Showcase (aligned flush at top, no sticky gap, no gray pillarboxes) */}
-            <div className="flex flex-col gap-2 bg-white p-4 sm:p-5">
+            {/* Left: Pure-White Image Showcase (sticky on desktop so it stays visible while scrolling metadata) */}
+            <div className="flex flex-col gap-2 bg-white p-4 sm:p-5 lg:sticky lg:top-[84px]">
               {/* Top Row: Back Button & Multi-image Counter (aligned with right action bar) */}
               <div className="flex h-10 items-center justify-between gap-2">
                 <button
@@ -594,7 +594,7 @@ export function PinDetailView({
                           className={`block w-auto max-w-full rounded-[20px] object-contain transition-opacity duration-200 ${
                             imgLoading ? 'opacity-0' : 'opacity-100'
                           } ${
-                            images.length > 1 ? 'max-h-[calc(100vh-260px)]' : 'max-h-[calc(100vh-195px)]'
+                            images.length > 1 ? 'max-h-[calc(100vh-290px)]' : 'max-h-[calc(100vh-230px)]'
                           }`}
                         />
                       )}
