@@ -186,6 +186,7 @@ export function sanitizePinMediaUrl(url?: string): string | undefined {
 export function sanitizeIncomingPin(pin: Pin): Pin {
   return {
     ...pin,
+    rating: pin.rating === 'nsfw' ? 'nsfw' : pin.rating === 'sfw' ? 'sfw' : undefined,
     sourceUrl: sanitizeExternalHttpUrl(pin.sourceUrl),
     imageUrl: sanitizePinMediaUrl(pin.imageUrl),
     thumbnailUrl: sanitizePinMediaUrl(pin.thumbnailUrl),

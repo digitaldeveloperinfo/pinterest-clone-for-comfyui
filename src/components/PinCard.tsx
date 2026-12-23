@@ -9,11 +9,13 @@ import {
   Heart,
   Layers,
   MoreHorizontal,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { ArtworkCard } from './ArtworkCard';
-import { getPinImages } from '../utils/storeLogic';
+import { getPinImages, getPinRating } from '../utils/storeLogic';
 import type { Board, Pin } from '../types';
 
 interface PinCardProps {
@@ -28,6 +30,7 @@ interface PinCardProps {
   onOpenSavePicker: (pinId: string) => void;
   onCopyPrompt?: (pin: Pin) => void;
   onToggleFavorite?: (pinId: string) => void;
+  onToggleRating?: (pinId: string) => void;
   onRemoveFromBoard?: (boardId: string, pinId: string) => void;
   onCopyLink: (pin: Pin) => void;
   onHidePin: (pinId: string) => void;
@@ -46,6 +49,7 @@ export function PinCard({
   onOpenSavePicker,
   onCopyPrompt,
   onToggleFavorite,
+  onToggleRating,
   onRemoveFromBoard,
   onCopyLink,
   onHidePin,
@@ -95,6 +99,7 @@ export function PinCard({
       : [pin.reference?.platform || 'Reference', pin.reference?.aiTool].filter(Boolean).join(' · ');
 
   const pageCount = getPinImages(pin).length;
+  const isNsfw = getPinRating(pin) === 'nsfw';
 
   return (
     <article
@@ -112,28 +117,36 @@ export function PinCard({
           <ArtworkCard pin={pin} priority={priority} />
         </button>
 
-        {/* Subtle resting type badge */}
-        {showTypeBadge && (
+        {/* Subtle resting type & content rating badges */}
+        {(showTypeBadge || isNsfw) && (
           <div className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1.5 transition-opacity duration-150 group-hover/pin:opacity-0">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide backdrop-blur-sm ${
-                pin.type === 'comfyui'
-                  ? 'bg-[#111111]/75 text-white'
-                  : 'bg-white/90 text-[#111111] shadow-sm'
-              }`}
-            >
-              {pin.type === 'comfyui' ? (
-                <>
-                  <Cpu className="h-2.5 w-2.5" strokeWidth={2.4} />
-                  <span>ComfyUI</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-2.5 w-2.5 text-[#E60023]" strokeWidth={2.4} />
-                  <span>{pin.reference?.platform || 'Ref'}</span>
-                </>
-              )}
-            </span>
+            {showTypeBadge && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide backdrop-blur-sm ${
+                  pin.type === 'comfyui'
+                    ? 'bg-[#111111]/75 text-white'
+                    : 'bg-white/90 text-[#111111] shadow-sm'
+                }`}
+              >
+                {pin.type === 'comfyui' ? (
+                  <>
+                    <Cpu className="h-2.5 w-2.5" strokeWidth={2.4} />
+                    <span>ComfyUI</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-2.5 w-2.5 text-[#E60023]" strokeWidth={2.4} />
+                    <span>{pin.reference?.platform || 'Ref'}</span>
+                  </>
+                )}
+              </span>
+            )}
+            {isNsfw && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#E60023]/90 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white shadow-sm backdrop-blur-sm">
+                <ShieldAlert className="h-2.5 w-2.5" strokeWidth={2.4} />
+                <span>NSFW</span>
+              </span>
+            )}
           </div>
         )}
 
@@ -296,6 +309,28 @@ export function PinCard({
                 <FolderPlus className="h-4 w-4 text-[#5F5F5F]" />
                 <span>{isSaved ? 'Manage boards' : 'Save to board'}</span>
               </button>
+              {onToggleRating && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleRating(pin.id);
+                    setMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[#111111] hover:bg-[#F1F1F1]"
+                >
+                  {isNsfw ? (
+                    <>
+                      <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                      <span>Mark as SFW</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldAlert className="h-4 w-4 text-[#E60023]" />
+                      <span>Mark as NSFW</span>
+                    </>
+                  )}
+                </button>
+              )}
               {boardContextId && onRemoveFromBoard && (
                 <button
                   type="button"

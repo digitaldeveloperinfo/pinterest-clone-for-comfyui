@@ -1,5 +1,7 @@
 import type {
   Board,
+  ContentRating,
+  ContentRatingFilter,
   Pin,
   PinCategory,
   PinComment,
@@ -155,6 +157,31 @@ export function distributePinsIntoColumns(
   return columns;
 }
 
+export function getPinRating(pin: Pick<Pin, 'rating' | 'tags'>): ContentRating {
+  if (pin.rating === 'nsfw' || pin.rating === 'sfw') {
+    return pin.rating;
+  }
+  if (pin.tags?.some((t) => t.trim().toLowerCase() === 'nsfw')) {
+    return 'nsfw';
+  }
+  return 'sfw';
+}
+
+export function getRatingCounts(
+  pins: Pin[],
+  hiddenPinIds: string[] = []
+): { sfw: number; nsfw: number; all: number } {
+  const hiddenSet = new Set(hiddenPinIds);
+  let sfw = 0;
+  let nsfw = 0;
+  for (const pin of pins) {
+    if (hiddenSet.has(pin.id)) continue;
+    if (getPinRating(pin) === 'nsfw') nsfw++;
+    else sfw++;
+  }
+  return { sfw, nsfw, all: sfw + nsfw };
+}
+
 export function filterPins(
   pins: Pin[],
   options: {
@@ -162,6 +189,7 @@ export function filterPins(
     category?: PinCategory;
     query?: string;
     favoritesOnly?: boolean;
+    rating?: ContentRatingFilter;
     hiddenPinIds?: string[];
   }
 ): Pin[] {
@@ -170,6 +198,7 @@ export function filterPins(
     category = 'All',
     query = '',
     favoritesOnly = false,
+    rating = 'all',
     hiddenPinIds = [],
   } = options;
   const hiddenSet = new Set(hiddenPinIds);
@@ -178,6 +207,7 @@ export function filterPins(
 
   return pins.filter((pin) => {
     if (hiddenSet.has(pin.id)) return false;
+    if (rating !== 'all' && getPinRating(pin) !== rating) return false;
     if (type !== 'all' && pin.type !== type) return false;
     if (favoritesOnly && !pin.isLiked) return false;
     if (category !== 'All' && pin.category !== category) return false;

@@ -17,6 +17,7 @@ import {
   SettingsModal,
 } from './components/Modals';
 import { Toast } from './components/Toast';
+import { RatingFilterToggle } from './components/RatingFilterToggle';
 import { EXPLORE_COLLECTIONS, INITIAL_STATE } from './data/seedData';
 import {
   clearVaultStateFromDb,
@@ -37,6 +38,8 @@ import {
   deleteCategoryInData,
   deleteCommentFromPin,
   filterPins,
+  getPinRating,
+  getRatingCounts,
   isPinSaved,
   moveCategoryInList,
   removePinFromAllBoards,
@@ -52,6 +55,8 @@ import type {
   AppState,
   AppView,
   Board,
+  ContentRating,
+  ContentRatingFilter,
   Pin,
   PinCategory,
   PinItemType,
@@ -83,6 +88,7 @@ export default function App() {
   const [profileInitialTab, setProfileInitialTab] = useState<'saved' | 'created'>('saved');
 
   const [typeFilter, setTypeFilter] = useState<'all' | PinItemType>('all');
+  const [ratingFilter, setRatingFilter] = useState<ContentRatingFilter>('sfw');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [activeCategory, setActiveCategory] = useState<PinCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -451,6 +457,31 @@ export default function App() {
     }));
   }, []);
 
+  const handleToggleRating = useCallback(
+    (pinId: string) => {
+      const existing = state.pins.find((p) => p.id === pinId);
+      if (!existing) return;
+      const nextRating: ContentRating =
+        getPinRating(existing) === 'nsfw' ? 'sfw' : 'nsfw';
+      setState((prev) => ({
+        ...prev,
+        pins: prev.pins.map((pin) =>
+          pin.id === pinId ? { ...pin, rating: nextRating } : pin
+        ),
+      }));
+      if (ratingFilter !== 'all' && ratingFilter !== nextRating) {
+        showToast(
+          nextRating === 'nsfw' ? 'Moved to NSFW' : 'Moved to SFW',
+          `View ${nextRating.toUpperCase()}`,
+          () => setRatingFilter(nextRating)
+        );
+      } else {
+        showToast(nextRating === 'nsfw' ? 'Marked as NSFW' : 'Marked as SFW');
+      }
+    },
+    [ratingFilter, showToast, state.pins]
+  );
+
   const handleCopyPrompt = useCallback(
     (pin: Pin) => {
       if (!pin.positivePrompt) return;
@@ -606,9 +637,21 @@ export default function App() {
       setSelectedPinId(newPin.id);
       setPreviousView('home');
       setActiveView('pin');
-      showToast('Saved to your vault');
+      const pinRating = getPinRating(newPin);
+      if (ratingFilter !== 'all' && pinRating !== ratingFilter) {
+        showToast(
+          `Saved to vault (${pinRating.toUpperCase()})`,
+          `View ${pinRating.toUpperCase()}`,
+          () => {
+            setRatingFilter(pinRating);
+            setActiveView('home');
+          }
+        );
+      } else {
+        showToast('Saved to your vault');
+      }
     },
-    [showToast]
+    [ratingFilter, showToast]
   );
 
   const handleUpdatePin = useCallback(
@@ -632,9 +675,21 @@ export default function App() {
       setEditingPinId(null);
       setSelectedPinId(updatedPin.id);
       setActiveView('pin');
-      showToast('Changes saved');
+      const pinRating = getPinRating(updatedPin);
+      if (ratingFilter !== 'all' && pinRating !== ratingFilter) {
+        showToast(
+          `Changes saved (${pinRating.toUpperCase()})`,
+          `View ${pinRating.toUpperCase()}`,
+          () => {
+            setRatingFilter(pinRating);
+            setActiveView('home');
+          }
+        );
+      } else {
+        showToast('Changes saved');
+      }
     },
-    [showToast]
+    [ratingFilter, showToast]
   );
 
   const handleUpdateProfile = useCallback(
@@ -674,6 +729,7 @@ export default function App() {
           }
           const sanitizedPins: Pin[] = parsed.pins.map((p) => ({
             ...p,
+            rating: p.rating === 'nsfw' ? 'nsfw' : p.rating === 'sfw' ? 'sfw' : undefined,
             sourceUrl: sanitizeExternalUrl(p.sourceUrl),
             imageUrl: sanitizeMediaUrl(p.imageUrl),
             thumbnailUrl: sanitizeMediaUrl(p.thumbnailUrl),
@@ -725,6 +781,7 @@ export default function App() {
     setState(INITIAL_STATE);
     setActiveCategory('All');
     setTypeFilter('all');
+    setRatingFilter('sfw');
     setFavoritesOnly(false);
     setSearchQuery('');
     setSubmittedQuery('');
@@ -797,6 +854,25 @@ export default function App() {
     showToast('Default categories restored');
   }, [showToast]);
 
+  const visiblePins = useMemo(
+    () => state.pins.filter((p) => !state.hiddenPinIds.includes(p.id)),
+    [state.pins, state.hiddenPinIds]
+  );
+
+  const ratingCounts = useMemo(
+    () => getRatingCounts(state.pins, state.hiddenPinIds),
+    [state.pins, state.hiddenPinIds]
+  );
+
+  const ratingScopedPins = useMemo(
+    () =>
+      filterPins(state.pins, {
+        rating: ratingFilter,
+        hiddenPinIds: state.hiddenPinIds,
+      }),
+    [state.pins, ratingFilter, state.hiddenPinIds]
+  );
+
   const filteredHomePins = useMemo(
     () =>
       filterPins(state.pins, {
@@ -804,6 +880,7 @@ export default function App() {
         category: activeCategory,
         query: submittedQuery || searchQuery,
         favoritesOnly,
+        rating: ratingFilter,
         hiddenPinIds: state.hiddenPinIds,
       }),
     [
@@ -813,6 +890,7 @@ export default function App() {
       submittedQuery,
       searchQuery,
       favoritesOnly,
+      ratingFilter,
       state.hiddenPinIds,
     ]
   );
@@ -831,9 +909,9 @@ export default function App() {
     : null;
 
   const effectiveQuery = (submittedQuery || searchQuery).trim();
-  const comfyCount = state.pins.filter((p) => p.type === 'comfyui' && !state.hiddenPinIds.includes(p.id)).length;
-  const refCount = state.pins.filter((p) => p.type === 'reference' && !state.hiddenPinIds.includes(p.id)).length;
-  const favCount = state.pins.filter((p) => p.isLiked && !state.hiddenPinIds.includes(p.id)).length;
+  const comfyCount = ratingScopedPins.filter((p) => p.type === 'comfyui').length;
+  const refCount = ratingScopedPins.filter((p) => p.type === 'reference').length;
+  const favCount = ratingScopedPins.filter((p) => p.isLiked).length;
 
   return (
     <div className="min-h-screen bg-white text-[#111111]">
@@ -868,7 +946,7 @@ export default function App() {
               recentSearches: prev.recentSearches.filter((t) => t !== term),
             }))
           }
-          pins={state.pins}
+          pins={ratingScopedPins}
           profile={state.profile}
           activeView={activeView}
           onNavigate={handleNavigate}
@@ -967,6 +1045,12 @@ export default function App() {
                     <span className="opacity-75 tabular-nums">{favCount}</span>
                   </button>
                 </div>
+
+                <RatingFilterToggle
+                  value={ratingFilter}
+                  onChange={setRatingFilter}
+                  counts={ratingCounts}
+                />
               </div>
 
               {/* Category Tabs + Manage CRUD Button */}
@@ -1076,25 +1160,61 @@ export default function App() {
               ) : filteredHomePins.length === 0 ? (
                 <div className="mx-auto my-12 flex max-w-md flex-col items-center justify-center rounded-3xl border border-[#EFEFEF] bg-[#FAFAFA] px-6 py-16 text-center">
                   <SearchX className="mb-3 h-10 w-10 text-[#767676]" strokeWidth={1.6} />
-                  <h2 className="text-[19px] font-bold text-[#111111]">
-                    No items match your filter
-                  </h2>
-                  <p className="mt-1.5 text-sm text-[#5F5F5F]">
-                    Try another keyword like a model name, LoRA, sampler, seed, or platform (pixiv, pinterest).
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setSubmittedQuery('');
-                      setActiveCategory('All');
-                      setTypeFilter('all');
-                      setFavoritesOnly(false);
-                    }}
-                    className="mt-5 rounded-full bg-[#111111] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#333333]"
-                  >
-                    Reset filters
-                  </button>
+                  {ratingFilter === 'nsfw' && ratingCounts.nsfw === 0 ? (
+                    <>
+                      <h2 className="text-[19px] font-bold text-[#111111]">
+                        No NSFW items yet
+                      </h2>
+                      <p className="mt-1.5 text-sm text-[#5F5F5F]">
+                        Items marked as NSFW when uploading or via the card menu (&hellip;) will appear separately here.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setRatingFilter('sfw')}
+                        className="mt-5 rounded-full bg-[#111111] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#333333]"
+                      >
+                        Back to SFW
+                      </button>
+                    </>
+                  ) : ratingFilter === 'sfw' && ratingCounts.sfw === 0 && ratingCounts.nsfw > 0 ? (
+                    <>
+                      <h2 className="text-[19px] font-bold text-[#111111]">
+                        No SFW items in your vault
+                      </h2>
+                      <p className="mt-1.5 text-sm text-[#5F5F5F]">
+                        All {ratingCounts.nsfw} item{ratingCounts.nsfw === 1 ? '' : 's'} in your vault are currently marked NSFW.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setRatingFilter('nsfw')}
+                        className="mt-5 rounded-full bg-[#E60023] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#AD081B]"
+                      >
+                        View NSFW ({ratingCounts.nsfw})
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <h2 className="text-[19px] font-bold text-[#111111]">
+                        No items match your filter
+                      </h2>
+                      <p className="mt-1.5 text-sm text-[#5F5F5F]">
+                        Try another keyword like a model name, LoRA, sampler, seed, or platform (pixiv, pinterest).
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setSubmittedQuery('');
+                          setActiveCategory('All');
+                          setTypeFilter('all');
+                          setFavoritesOnly(false);
+                        }}
+                        className="mt-5 rounded-full bg-[#111111] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#333333]"
+                      >
+                        Reset filters
+                      </button>
+                    </>
+                  )}
                 </div>
               ) : (
                 <MasonryGrid
@@ -1108,6 +1228,7 @@ export default function App() {
                   onOpenSavePicker={(pinId) => setSavePickerPinId(pinId)}
                   onCopyPrompt={handleCopyPrompt}
                   onToggleFavorite={handleToggleFavorite}
+                  onToggleRating={handleToggleRating}
                   onCopyLink={handleCopyLink}
                   onHidePin={handleHidePin}
                   onDeletePin={handleDeletePin}
@@ -1120,11 +1241,13 @@ export default function App() {
           {activeView === 'explore' && (
             <ExploreView
               collections={EXPLORE_COLLECTIONS}
-              pins={state.pins.filter((p) => !state.hiddenPinIds.includes(p.id))}
+              pins={visiblePins}
               boards={state.boards}
               density={state.settings.gridDensity}
               showCaptions={state.settings.showPinCaptions}
               showTypeBadges={state.settings.showTypeBadges}
+              ratingFilter={ratingFilter}
+              onChangeRatingFilter={setRatingFilter}
               onSelectCategory={handleSelectCategory}
               onFilterByType={handleFilterByType}
               onSearchTag={(q) => handleSearchSubmit(q)}
@@ -1133,6 +1256,7 @@ export default function App() {
               onOpenSavePicker={(pinId) => setSavePickerPinId(pinId)}
               onCopyPrompt={handleCopyPrompt}
               onToggleFavorite={handleToggleFavorite}
+              onToggleRating={handleToggleRating}
               onCopyLink={handleCopyLink}
               onHidePin={handleHidePin}
             />
@@ -1142,7 +1266,7 @@ export default function App() {
           {activeView === 'pin' && selectedPin && (
             <PinDetailView
               pin={selectedPin}
-              allPins={state.pins.filter((p) => !state.hiddenPinIds.includes(p.id))}
+              allPins={ratingScopedPins}
               boards={state.boards}
               profile={state.profile}
               density={state.settings.gridDensity}
@@ -1153,6 +1277,7 @@ export default function App() {
               onQuickSave={handleQuickSave}
               onOpenSavePicker={(pinId) => setSavePickerPinId(pinId)}
               onToggleLike={handleToggleFavorite}
+              onToggleRating={handleToggleRating}
               onEditPin={handleEditPin}
               onDeletePin={handleDeletePin}
               onAddComment={handleAddNote}
@@ -1174,6 +1299,7 @@ export default function App() {
               existingPins={state.pins}
               profile={state.profile}
               initialPin={editingPin}
+              defaultRating={ratingFilter === 'nsfw' ? 'nsfw' : 'sfw'}
               serverUploadEnabled={serverHealth?.mode === 's3-sqlite'}
               onPublishPin={handlePublishPin}
               onUpdatePin={handleUpdatePin}
@@ -1195,11 +1321,13 @@ export default function App() {
           {activeView === 'profile' && (
             <ProfileView
               profile={state.profile}
-              pins={state.pins}
+              pins={visiblePins}
               boards={state.boards}
               density={state.settings.gridDensity}
               showCaptions={state.settings.showPinCaptions}
               showTypeBadges={state.settings.showTypeBadges}
+              ratingFilter={ratingFilter}
+              onChangeRatingFilter={setRatingFilter}
               initialTab={profileInitialTab}
               onEditProfile={() => setEditProfileOpen(true)}
               onShareProfile={handleExportVault}
@@ -1212,6 +1340,7 @@ export default function App() {
               onOpenSavePicker={(pinId) => setSavePickerPinId(pinId)}
               onCopyPrompt={handleCopyPrompt}
               onToggleFavorite={handleToggleFavorite}
+              onToggleRating={handleToggleRating}
               onCopyLink={handleCopyLink}
               onHidePin={handleHidePin}
               onDeletePin={handleDeletePin}
@@ -1222,11 +1351,13 @@ export default function App() {
           {activeView === 'board' && selectedBoard && (
             <BoardDetailView
               board={selectedBoard}
-              allPins={state.pins}
+              allPins={visiblePins}
               boards={state.boards}
               density={state.settings.gridDensity}
               showCaptions={state.settings.showPinCaptions}
               showTypeBadges={state.settings.showTypeBadges}
+              ratingFilter={ratingFilter}
+              onChangeRatingFilter={setRatingFilter}
               onBack={() => setActiveView('profile')}
               onEditBoard={(board) => setBoardModal({ mode: 'edit', board })}
               onDeleteBoard={handleDeleteBoard}
@@ -1242,6 +1373,7 @@ export default function App() {
               onOpenSavePicker={(pinId) => setSavePickerPinId(pinId)}
               onCopyPrompt={handleCopyPrompt}
               onToggleFavorite={handleToggleFavorite}
+              onToggleRating={handleToggleRating}
               onRemoveFromBoard={handleTogglePinInBoard}
               onCopyLink={handleCopyLink}
               onHidePin={handleHidePin}

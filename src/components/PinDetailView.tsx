@@ -18,13 +18,20 @@ import {
   MoreHorizontal,
   Pencil,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { ArtworkCard } from './ArtworkCard';
 import { MasonryGrid } from './MasonryGrid';
-import { getPinImages, getRelatedPins, sanitizeExternalUrl } from '../utils/storeLogic';
+import {
+  getPinImages,
+  getPinRating,
+  getRelatedPins,
+  sanitizeExternalUrl,
+} from '../utils/storeLogic';
 import {
   extractPngTextChunks,
   formatFileSize,
@@ -47,6 +54,7 @@ interface PinDetailViewProps {
   onQuickSave: (pinId: string) => void;
   onOpenSavePicker: (pinId: string) => void;
   onToggleLike: (pinId: string) => void;
+  onToggleRating?: (pinId: string) => void;
   onEditPin: (pin: Pin) => void;
   onDeletePin: (pinId: string) => void;
   onAddComment: (pinId: string, text: string) => void;
@@ -71,6 +79,7 @@ export function PinDetailView({
   onQuickSave,
   onOpenSavePicker,
   onToggleLike,
+  onToggleRating,
   onEditPin,
   onDeletePin,
   onAddComment,
@@ -458,6 +467,7 @@ export function PinDetailView({
   ]);
 
   const safeSourceUrl = sanitizeExternalUrl(pin.sourceUrl);
+  const isNsfw = getPinRating(pin) === 'nsfw';
   const metaRows: { label: string; value: string; copyable?: boolean; mono?: boolean; span2?: boolean }[] = [];
   if (comfy) {
     if (comfy.model) metaRows.push({ label: 'Checkpoint / Model', value: comfy.model, copyable: true, mono: true, span2: true });
@@ -744,6 +754,28 @@ export function PinDetailView({
                       <Pencil className="h-4 w-4 text-[#5F5F5F]" />
                       <span>Edit item &amp; metadata</span>
                     </button>
+                    {onToggleRating && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleRating(pin.id);
+                          setMoreMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[#111111] hover:bg-[#F1F1F1]"
+                      >
+                        {isNsfw ? (
+                          <>
+                            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                            <span>Mark as SFW</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldAlert className="h-4 w-4 text-[#E60023]" />
+                            <span>Mark as NSFW</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -875,6 +907,39 @@ export function PinDetailView({
               <span className="rounded-full bg-[#F1F1F1] px-2.5 py-1 text-[11px] font-medium text-[#444444]">
                 via {pin.reference.aiTool}
               </span>
+            )}
+
+            {onToggleRating ? (
+              <button
+                type="button"
+                onClick={() => onToggleRating(pin.id)}
+                aria-pressed={isNsfw}
+                title={isNsfw ? 'Marked NSFW — click to move to SFW' : 'Marked SFW — click to move to NSFW'}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  isNsfw
+                    ? 'bg-[#E60023] text-white hover:bg-[#AD081B]'
+                    : 'bg-[#F1F1F1] text-[#444444] hover:bg-[#E5E5E5] hover:text-[#111111]'
+                }`}
+              >
+                {isNsfw ? (
+                  <>
+                    <ShieldAlert className="h-3 w-3" />
+                    <span>NSFW</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>SFW</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              isNsfw && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#E60023] px-2.5 py-1 text-[11px] font-semibold text-white">
+                  <ShieldAlert className="h-3 w-3" />
+                  <span>NSFW</span>
+                </span>
+              )
             )}
 
             {safeSourceUrl && (
@@ -1309,6 +1374,7 @@ export function PinDetailView({
               onOpenSavePicker={onOpenSavePicker}
               onCopyPrompt={onCopyPrompt}
               onToggleFavorite={onToggleLike}
+              onToggleRating={onToggleRating}
               onCopyLink={onCopyLink}
               onHidePin={onHidePin}
             />
@@ -1334,6 +1400,7 @@ export function PinDetailView({
               onOpenSavePicker={onOpenSavePicker}
               onCopyPrompt={onCopyPrompt}
               onToggleFavorite={onToggleLike}
+              onToggleRating={onToggleRating}
               onCopyLink={onCopyLink}
               onHidePin={onHidePin}
             />

@@ -13,6 +13,8 @@ import {
   Link2,
   Loader2,
   Plus,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -26,6 +28,7 @@ import {
   SOURCE_PLATFORMS,
   extractDomain,
   getPinImages,
+  getPinRating,
   validatePinDraft,
 } from '../utils/storeLogic';
 import {
@@ -43,6 +46,7 @@ import {
 import type {
   Board,
   ComfyMetadata,
+  ContentRating,
   FileInfo,
   GallerySlideMeta,
   LoraEntry,
@@ -117,6 +121,7 @@ interface CreatePinViewProps {
   existingPins?: Pin[];
   profile: UserProfile;
   initialPin?: Pin | null;
+  defaultRating?: ContentRating;
   serverUploadEnabled?: boolean;
   onPublishPin: (pin: Pin, boardId?: string) => void;
   onUpdatePin?: (pin: Pin, boardId?: string) => void;
@@ -140,6 +145,7 @@ export function CreatePinView({
   existingPins = [],
   profile,
   initialPin,
+  defaultRating = 'sfw',
   serverUploadEnabled = false,
   onPublishPin,
   onUpdatePin,
@@ -151,6 +157,9 @@ export function CreatePinView({
   const isEditing = Boolean(initialPin);
 
   const [itemType, setItemType] = useState<PinItemType>(initialPin?.type || 'comfyui');
+  const [contentRating, setContentRating] = useState<ContentRating>(() =>
+    initialPin ? getPinRating(initialPin) : defaultRating
+  );
   const [mediaMode, setMediaMode] = useState<'upload' | 'url'>(
     initialPin?.imageUrl && !initialPin.imageUrl.startsWith('data:') && /^https?:\/\//.test(initialPin.imageUrl)
       ? 'url'
@@ -1004,6 +1013,7 @@ export function CreatePinView({
     const pinPayload: Pin = {
       id: initialPin?.id || `pin_vault_${Date.now()}`,
       type: itemType,
+      rating: contentRating,
       title: title.trim(),
       description: description.trim(),
       category,
@@ -1165,32 +1175,67 @@ export function CreatePinView({
         </div>
       )}
 
-      {/* Type Switcher */}
-      <div className="mb-6 grid grid-cols-2 gap-2 rounded-2xl bg-[#F2F2F2] p-1.5 max-w-[520px]">
-        <button
-          type="button"
-          onClick={() => setItemType('comfyui')}
-          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition-all ${
-            itemType === 'comfyui'
-              ? 'bg-white text-[#111111] shadow-sm'
-              : 'text-[#5F5F5F] hover:text-[#111111]'
-          }`}
+      {/* Type Switcher & Content Rating (SFW / NSFW) */}
+      <div className="mb-6 flex flex-wrap items-center gap-3">
+        <div className="grid flex-1 min-w-[260px] max-w-[460px] grid-cols-2 gap-2 rounded-2xl bg-[#F2F2F2] p-1.5">
+          <button
+            type="button"
+            onClick={() => setItemType('comfyui')}
+            className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition-all ${
+              itemType === 'comfyui'
+                ? 'bg-white text-[#111111] shadow-sm'
+                : 'text-[#5F5F5F] hover:text-[#111111]'
+            }`}
+          >
+            <Cpu className="h-4 w-4" />
+            <span>ComfyUI Render</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setItemType('reference')}
+            className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition-all ${
+              itemType === 'reference'
+                ? 'bg-white text-[#111111] shadow-sm'
+                : 'text-[#5F5F5F] hover:text-[#111111]'
+            }`}
+          >
+            <Sparkles className="h-4 w-4 text-[#E60023]" />
+            <span>Prompt Reference</span>
+          </button>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Content rating"
+          className="grid grid-cols-2 gap-1.5 rounded-2xl bg-[#F2F2F2] p-1.5 min-w-[210px]"
         >
-          <Cpu className="h-4 w-4" />
-          <span>ComfyUI Render</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setItemType('reference')}
-          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition-all ${
-            itemType === 'reference'
-              ? 'bg-white text-[#111111] shadow-sm'
-              : 'text-[#5F5F5F] hover:text-[#111111]'
-          }`}
-        >
-          <Sparkles className="h-4 w-4 text-[#E60023]" />
-          <span>Prompt Reference</span>
-        </button>
+          <button
+            type="button"
+            aria-pressed={contentRating === 'sfw'}
+            onClick={() => setContentRating('sfw')}
+            className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all ${
+              contentRating === 'sfw'
+                ? 'bg-zinc-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900'
+                : 'text-[#5F5F5F] hover:text-[#111111]'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            <span>SFW</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={contentRating === 'nsfw'}
+            onClick={() => setContentRating('nsfw')}
+            className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all ${
+              contentRating === 'nsfw'
+                ? 'bg-[#E60023] text-white shadow-sm'
+                : 'text-[#5F5F5F] hover:text-[#E60023]'
+            }`}
+          >
+            <ShieldAlert className="h-4 w-4" />
+            <span>NSFW</span>
+          </button>
+        </div>
       </div>
 
       {/* Auto-parse status banner */}

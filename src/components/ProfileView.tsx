@@ -7,8 +7,14 @@ import {
 } from 'lucide-react';
 import { BoardCard } from './BoardCard';
 import { MasonryGrid } from './MasonryGrid';
-import { formatCount, getAllSavedPinIds } from '../utils/storeLogic';
-import type { Board, GridDensity, Pin, UserProfile } from '../types';
+import { RatingFilterToggle } from './RatingFilterToggle';
+import {
+  filterPins,
+  formatCount,
+  getAllSavedPinIds,
+  getRatingCounts,
+} from '../utils/storeLogic';
+import type { Board, ContentRatingFilter, GridDensity, Pin, UserProfile } from '../types';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -17,6 +23,8 @@ interface ProfileViewProps {
   density: GridDensity;
   showCaptions: boolean;
   showTypeBadges: boolean;
+  ratingFilter: ContentRatingFilter;
+  onChangeRatingFilter: (next: ContentRatingFilter) => void;
   initialTab?: 'saved' | 'created';
   onEditProfile: () => void;
   onShareProfile: () => void;
@@ -29,6 +37,7 @@ interface ProfileViewProps {
   onOpenSavePicker: (pinId: string) => void;
   onCopyPrompt: (pin: Pin) => void;
   onToggleFavorite: (pinId: string) => void;
+  onToggleRating: (pinId: string) => void;
   onCopyLink: (pin: Pin) => void;
   onHidePin: (pinId: string) => void;
   onDeletePin: (pinId: string) => void;
@@ -41,6 +50,8 @@ export function ProfileView({
   density,
   showCaptions,
   showTypeBadges,
+  ratingFilter,
+  onChangeRatingFilter,
   initialTab = 'saved',
   onEditProfile,
   onShareProfile,
@@ -53,6 +64,7 @@ export function ProfileView({
   onOpenSavePicker,
   onCopyPrompt,
   onToggleFavorite,
+  onToggleRating,
   onCopyLink,
   onHidePin,
   onDeletePin,
@@ -78,10 +90,12 @@ export function ProfileView({
     return () => document.removeEventListener('mousedown', onOutside);
   }, []);
 
-  const createdPins = pins.filter((p) => p.isUserCreated);
+  const ratingCounts = getRatingCounts(pins);
+  const scopedPins = filterPins(pins, { rating: ratingFilter });
+  const createdPins = scopedPins.filter((p) => p.isUserCreated);
   const savedPinIds = getAllSavedPinIds(boards);
   const savedPins = savedPinIds
-    .map((id) => pins.find((p) => p.id === id))
+    .map((id) => scopedPins.find((p) => p.id === id))
     .filter((p): p is Pin => Boolean(p));
 
   const sortedBoards = [...boards].sort((a, b) => {
@@ -182,6 +196,15 @@ export function ProfileView({
             <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-[#111111]" />
           )}
         </button>
+      </div>
+
+      <div className="mb-5 flex justify-center">
+        <RatingFilterToggle
+          value={ratingFilter}
+          onChange={onChangeRatingFilter}
+          counts={ratingCounts}
+          size="sm"
+        />
       </div>
 
       {/* Saved Tab */}
@@ -290,7 +313,7 @@ export function ProfileView({
                 <BoardCard
                   key={board.id}
                   board={board}
-                  pins={pins}
+                  pins={scopedPins}
                   onOpenBoard={onOpenBoard}
                   onEditBoard={onEditBoard}
                 />
@@ -314,6 +337,7 @@ export function ProfileView({
                 onOpenSavePicker={onOpenSavePicker}
                 onCopyPrompt={onCopyPrompt}
                 onToggleFavorite={onToggleFavorite}
+                onToggleRating={onToggleRating}
                 onCopyLink={onCopyLink}
                 onHidePin={onHidePin}
                 onDeletePin={onDeletePin}
@@ -352,6 +376,7 @@ export function ProfileView({
               onOpenSavePicker={onOpenSavePicker}
               onCopyPrompt={onCopyPrompt}
               onToggleFavorite={onToggleFavorite}
+              onToggleRating={onToggleRating}
               onCopyLink={onCopyLink}
               onHidePin={onHidePin}
               onDeletePin={onDeletePin}

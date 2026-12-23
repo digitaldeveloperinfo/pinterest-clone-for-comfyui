@@ -1,8 +1,17 @@
 import { Cpu, Globe, Hash, Heart, Layers, Sparkles } from 'lucide-react';
 import { ArtworkCard } from './ArtworkCard';
 import { MasonryGrid } from './MasonryGrid';
-import { getVaultStats } from '../utils/storeLogic';
-import type { Board, ExploreCollection, GridDensity, Pin, PinCategory, PinItemType } from '../types';
+import { RatingFilterToggle } from './RatingFilterToggle';
+import { filterPins, getRatingCounts, getVaultStats } from '../utils/storeLogic';
+import type {
+  Board,
+  ContentRatingFilter,
+  ExploreCollection,
+  GridDensity,
+  Pin,
+  PinCategory,
+  PinItemType,
+} from '../types';
 
 interface ExploreViewProps {
   collections: ExploreCollection[];
@@ -11,6 +20,8 @@ interface ExploreViewProps {
   density: GridDensity;
   showCaptions: boolean;
   showTypeBadges: boolean;
+  ratingFilter: ContentRatingFilter;
+  onChangeRatingFilter: (next: ContentRatingFilter) => void;
   onSelectCategory: (cat: PinCategory) => void;
   onFilterByType: (type: 'all' | PinItemType) => void;
   onSearchTag: (query: string) => void;
@@ -19,6 +30,7 @@ interface ExploreViewProps {
   onOpenSavePicker: (pinId: string) => void;
   onCopyPrompt: (pin: Pin) => void;
   onToggleFavorite: (pinId: string) => void;
+  onToggleRating: (pinId: string) => void;
   onCopyLink: (pin: Pin) => void;
   onHidePin: (pinId: string) => void;
 }
@@ -30,6 +42,8 @@ export function ExploreView({
   density,
   showCaptions,
   showTypeBadges,
+  ratingFilter,
+  onChangeRatingFilter,
   onSelectCategory,
   onFilterByType,
   onSearchTag,
@@ -38,20 +52,30 @@ export function ExploreView({
   onOpenSavePicker,
   onCopyPrompt,
   onToggleFavorite,
+  onToggleRating,
   onCopyLink,
   onHidePin,
 }: ExploreViewProps) {
-  const stats = getVaultStats(pins);
+  const ratingCounts = getRatingCounts(pins);
+  const scopedPins = filterPins(pins, { rating: ratingFilter });
+  const stats = getVaultStats(scopedPins);
 
   return (
     <div className="mx-auto w-full max-w-[1600px] px-3 sm:px-4 md:px-6 pb-20 md:pb-12 pt-4">
-      <div className="mb-6 text-center">
+      <div className="mb-6 flex flex-col items-center text-center">
         <p className="text-[13px] font-semibold uppercase tracking-wider text-[#767676]">
           Vault Overview
         </p>
         <h1 className="mt-1 text-[28px] sm:text-[34px] font-bold tracking-tight text-[#111111] text-balance">
           Models, LoRAs &amp; Prompt Index
         </h1>
+        <div className="mt-4">
+          <RatingFilterToggle
+            value={ratingFilter}
+            onChange={onChangeRatingFilter}
+            counts={ratingCounts}
+          />
+        </div>
       </div>
 
       {/* Compact Vault Stats Row */}
@@ -120,7 +144,7 @@ export function ExploreView({
       {/* Featured Collection Cards */}
       <div className="mb-10 grid grid-cols-1 gap-4 md:grid-cols-3">
         {collections.map((collection) => {
-          const coverPin = pins.find((p) => p.id === collection.coverPinId) || pins[0];
+          const coverPin = scopedPins.find((p) => p.id === collection.coverPinId) || scopedPins[0];
           return (
             <button
               key={collection.id}
@@ -256,11 +280,11 @@ export function ExploreView({
       )}
 
       {/* Favorites */}
-      {pins.some((p) => p.isLiked) && (
+      {scopedPins.some((p) => p.isLiked) && (
         <section aria-label="Favorited items">
           <h2 className="mb-4 text-[18px] font-bold text-[#111111]">Favorited Prompts &amp; Renders</h2>
           <MasonryGrid
-            pins={pins.filter((p) => p.isLiked)}
+            pins={scopedPins.filter((p) => p.isLiked)}
             boards={boards}
             density={density}
             showCaptions={showCaptions}
@@ -270,6 +294,7 @@ export function ExploreView({
             onOpenSavePicker={onOpenSavePicker}
             onCopyPrompt={onCopyPrompt}
             onToggleFavorite={onToggleFavorite}
+            onToggleRating={onToggleRating}
             onCopyLink={onCopyLink}
             onHidePin={onHidePin}
           />

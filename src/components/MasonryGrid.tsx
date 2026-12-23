@@ -18,6 +18,7 @@ interface MasonryGridProps {
   onOpenSavePicker: (pinId: string) => void;
   onCopyPrompt?: (pin: Pin) => void;
   onToggleFavorite?: (pinId: string) => void;
+  onToggleRating?: (pinId: string) => void;
   onRemoveFromBoard?: (boardId: string, pinId: string) => void;
   onCopyLink: (pin: Pin) => void;
   onHidePin: (pinId: string) => void;
@@ -36,6 +37,7 @@ export function MasonryGrid({
   onOpenSavePicker,
   onCopyPrompt,
   onToggleFavorite,
+  onToggleRating,
   onRemoveFromBoard,
   onCopyLink,
   onHidePin,
@@ -124,6 +126,7 @@ export function MasonryGrid({
               onOpenSavePicker={onOpenSavePicker}
               onCopyPrompt={onCopyPrompt}
               onToggleFavorite={onToggleFavorite}
+              onToggleRating={onToggleRating}
               onRemoveFromBoard={onRemoveFromBoard}
               onCopyLink={onCopyLink}
               onHidePin={onHidePin}

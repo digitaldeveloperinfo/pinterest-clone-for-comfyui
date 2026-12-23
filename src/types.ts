@@ -1,5 +1,8 @@
 export type PinItemType = 'comfyui' | 'reference';
 
+export type ContentRating = 'sfw' | 'nsfw';
+export type ContentRatingFilter = 'sfw' | 'nsfw' | 'all';
+
 export type SourcePlatform =
   | 'Pinterest'
   | 'Pixiv'
@@ -110,6 +113,7 @@ export interface PinComment {
 export interface Pin {
   id: string;
   type: PinItemType;
+  rating?: ContentRating;
   title: string;
   description: string; // Personal summary / context
   category: string;

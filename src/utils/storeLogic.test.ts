@@ -11,6 +11,8 @@ import {
   getAllSavedPinIds,
   getMasonryColumnCount,
   getPinImages,
+  getPinRating,
+  getRatingCounts,
   getVaultStats,
   isPinSaved,
   moveCategoryInList,
@@ -138,6 +140,37 @@ test('filterPins searches prompts, models, LoRAs, platforms, types, and favorite
   assert.equal(filterPins(pins, { query: 'pagoda' })[0].id, '1');
   assert.equal(filterPins(pins, { query: 'pixiv gemini' })[0].id, '2');
   assert.equal(filterPins(pins, { hiddenPinIds: ['2'] }).length, 1);
+});
+
+test('getPinRating, getRatingCounts, and filterPins separate SFW and NSFW reliably', () => {
+  const pins = [
+    makePin('sfw_default', { tags: ['portrait'] }),
+    makePin('sfw_override', { rating: 'sfw', tags: ['nsfw'] }),
+    makePin('nsfw_explicit', { rating: 'nsfw', tags: ['portrait'] }),
+    makePin('nsfw_legacy_tag', { tags: ['anime', 'NSFW'] }),
+    makePin('nsfw_hidden', { rating: 'nsfw', tags: ['hidden'] }),
+  ];
+
+  assert.equal(getPinRating(pins[0]), 'sfw');
+  assert.equal(getPinRating(pins[1]), 'sfw');
+  assert.equal(getPinRating(pins[2]), 'nsfw');
+  assert.equal(getPinRating(pins[3]), 'nsfw');
+
+  assert.deepEqual(getRatingCounts(pins, ['nsfw_hidden']), {
+    sfw: 2,
+    nsfw: 2,
+    all: 4,
+  });
+
+  assert.deepEqual(
+    filterPins(pins, { rating: 'sfw', hiddenPinIds: ['nsfw_hidden'] }).map((p) => p.id),
+    ['sfw_default', 'sfw_override']
+  );
+  assert.deepEqual(
+    filterPins(pins, { rating: 'nsfw', hiddenPinIds: ['nsfw_hidden'] }).map((p) => p.id),
+    ['nsfw_explicit', 'nsfw_legacy_tag']
+  );
+  assert.equal(filterPins(pins, { rating: 'all', hiddenPinIds: ['nsfw_hidden'] }).length, 4);
 });
 
 test('getVaultStats indexes models, LoRAs, platforms, and tags accurately', () => {
@@ -402,6 +435,7 @@ test('formatPinAsObsidianMd outputs clean YAML frontmatter and prompt blocks', (
   const md = formatPinAsObsidianMd(
     makePin('p1', {
       type: 'reference',
+      rating: 'nsfw',
       title: 'Paris Street Trench',
       positivePrompt: 'candid fashion street photo',
       negativePrompt: 'blurry',
@@ -410,6 +444,7 @@ test('formatPinAsObsidianMd outputs clean YAML frontmatter and prompt blocks', (
     })
   );
   assert.ok(md.includes('type: reference'));
+  assert.ok(md.includes('rating: nsfw'));
   assert.ok(md.includes('source_platform: "Pinterest"'));
   assert.ok(md.includes('## Positive Prompt'));
   assert.ok(md.includes('candid fashion street photo'));

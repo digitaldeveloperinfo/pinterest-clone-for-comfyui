@@ -78,6 +78,9 @@ export function BoardCard({ board, pins, onOpenBoard, onEditBoard }: BoardCardPr
         </div>
         <p className="text-[12px] text-[#5F5F5F] tabular-nums">
           {boardPins.length} {boardPins.length === 1 ? 'Pin' : 'Pins'}
+          {boardPins.length === 0 && board.pinIds.length > 0
+            ? ` (${board.pinIds.length} filtered)`
+            : ''}
         </p>
       </div>
     </article>

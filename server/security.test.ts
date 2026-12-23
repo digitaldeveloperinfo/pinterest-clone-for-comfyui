@@ -57,6 +57,7 @@ test('URL sanitization strips javascript: and unsafe data:text/html URIs from pi
   const dirtyPin: Pin = {
     id: 'p1',
     type: 'reference',
+    rating: 'bad_value' as unknown as Pin['rating'],
     title: 'Test',
     description: '',
     category: 'Anime',
@@ -80,8 +81,11 @@ test('URL sanitization strips javascript: and unsafe data:text/html URIs from pi
   };
 
   const clean = sanitizeIncomingPin(dirtyPin);
+  assert.equal(clean.rating, undefined);
   assert.equal(clean.sourceUrl, undefined);
   assert.equal(clean.imageUrl, undefined);
   assert.equal(clean.thumbnailUrl, undefined);
   assert.deepEqual(clean.galleryUrls, ['/api/media?key=media%2Fok.png.enc']);
+  assert.equal(sanitizeIncomingPin({ ...dirtyPin, rating: 'nsfw' }).rating, 'nsfw');
+  assert.equal(sanitizeIncomingPin({ ...dirtyPin, rating: 'sfw' }).rating, 'sfw');
 });

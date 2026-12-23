@@ -67,11 +67,12 @@ export class VaultDatabase {
         is_liked INTEGER NOT NULL DEFAULT 0,
         comments_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
-        is_user_created INTEGER NOT NULL DEFAULT 1
+        is_user_created INTEGER NOT NULL DEFAULT 1,
+        rating TEXT
       );
     `);
 
-    // Safe migration for existing SQLite databases created before thumbnail support
+    // Safe migration for existing SQLite databases created before thumbnail / rating support
     const cols = this.db.prepare('PRAGMA table_info(pins)').all() as Array<{ name: string }>;
     const colNames = new Set(cols.map((c) => c.name));
     if (!colNames.has('thumbnail_url')) {
@@ -79,6 +80,9 @@ export class VaultDatabase {
     }
     if (!colNames.has('gallery_thumb_urls_json')) {
       this.db.exec('ALTER TABLE pins ADD COLUMN gallery_thumb_urls_json TEXT;');
+    }
+    if (!colNames.has('rating')) {
+      this.db.exec('ALTER TABLE pins ADD COLUMN rating TEXT;');
     }
 
     // Reclaim any bloated WAL file from previous restarts & shrink large empty free-page bloat
@@ -157,6 +161,7 @@ export class VaultDatabase {
     const pins: Pin[] = pinRows.map((r) => ({
       id: String(r.id),
       type: (r.type === 'reference' ? 'reference' : 'comfyui') as Pin['type'],
+      rating: r.rating === 'nsfw' ? 'nsfw' : r.rating === 'sfw' ? 'sfw' : undefined,
       title: String(r.title),
       description: String(r.description || ''),
       category: String(r.category),
@@ -264,8 +269,8 @@ export class VaultDatabase {
           aspect_ratio, positive_prompt, negative_prompt, comfy_json, reference_json,
           file_info_json, gallery_file_info_json, gallery_meta_json, creator_json,
           source_domain, source_url, tags_json, likes, is_liked, comments_json,
-          created_at, is_user_created
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, is_user_created, rating
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       state.pins.forEach((p, idx) => {
         insertPin.run(
@@ -297,7 +302,8 @@ export class VaultDatabase {
           p.isLiked ? 1 : 0,
           JSON.stringify(p.comments || []),
           p.createdAt || new Date().toISOString(),
-          p.isUserCreated ? 1 : 0
+          p.isUserCreated ? 1 : 0,
+          p.rating === 'nsfw' ? 'nsfw' : p.rating === 'sfw' ? 'sfw' : null
         );
       });
 

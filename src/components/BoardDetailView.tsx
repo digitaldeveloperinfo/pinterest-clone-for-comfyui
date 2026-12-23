@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { ArrowLeft, Lock, Pencil, Share, Trash2 } from 'lucide-react';
 import { MasonryGrid } from './MasonryGrid';
-import type { Board, GridDensity, Pin } from '../types';
+import { RatingFilterToggle } from './RatingFilterToggle';
+import { filterPins, getRatingCounts } from '../utils/storeLogic';
+import type { Board, ContentRatingFilter, GridDensity, Pin } from '../types';
 
 interface BoardDetailViewProps {
   board: Board;
@@ -10,6 +12,8 @@ interface BoardDetailViewProps {
   density: GridDensity;
   showCaptions: boolean;
   showTypeBadges: boolean;
+  ratingFilter: ContentRatingFilter;
+  onChangeRatingFilter: (next: ContentRatingFilter) => void;
   onBack: () => void;
   onEditBoard: (board: Board) => void;
   onDeleteBoard: (board: Board) => void;
@@ -20,6 +24,7 @@ interface BoardDetailViewProps {
   onOpenSavePicker: (pinId: string) => void;
   onCopyPrompt: (pin: Pin) => void;
   onToggleFavorite: (pinId: string) => void;
+  onToggleRating: (pinId: string) => void;
   onRemoveFromBoard: (boardId: string, pinId: string) => void;
   onCopyLink: (pin: Pin) => void;
   onHidePin: (pinId: string) => void;
@@ -33,6 +38,8 @@ export function BoardDetailView({
   density,
   showCaptions,
   showTypeBadges,
+  ratingFilter,
+  onChangeRatingFilter,
   onBack,
   onEditBoard,
   onDeleteBoard,
@@ -43,15 +50,18 @@ export function BoardDetailView({
   onOpenSavePicker,
   onCopyPrompt,
   onToggleFavorite,
+  onToggleRating,
   onRemoveFromBoard,
   onCopyLink,
   onHidePin,
   onDeletePin,
 }: BoardDetailViewProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const boardPins = board.pinIds
+  const allBoardPins = board.pinIds
     .map((id) => allPins.find((p) => p.id === id))
     .filter((p): p is Pin => Boolean(p));
+  const ratingCounts = getRatingCounts(allBoardPins);
+  const boardPins = filterPins(allBoardPins, { rating: ratingFilter });
 
   return (
     <div className="mx-auto w-full max-w-[1600px] px-3 sm:px-4 md:px-6 pb-20 md:pb-12 pt-3">
@@ -131,12 +141,22 @@ export function BoardDetailView({
           </p>
         )}
         <p className="mt-2 text-[13px] font-medium text-[#767676] tabular-nums">
-          {boardPins.length} {boardPins.length === 1 ? 'Pin' : 'Pins'}
+          {allBoardPins.length} {allBoardPins.length === 1 ? 'Pin' : 'Pins'}
           {board.isSecret ? ' · Secret board' : ' · Public board'}
         </p>
+        {allBoardPins.length > 0 && (
+          <div className="mt-4 flex justify-center">
+            <RatingFilterToggle
+              value={ratingFilter}
+              onChange={onChangeRatingFilter}
+              counts={ratingCounts}
+              size="sm"
+            />
+          </div>
+        )}
       </header>
 
-      {boardPins.length === 0 ? (
+      {allBoardPins.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-3xl border border-[#EFEFEF] bg-[#FAFAFA] py-20 px-4 text-center">
           <p className="text-[18px] font-bold text-[#111111]">
             There are not any Pins on this board yet
@@ -152,6 +172,22 @@ export function BoardDetailView({
             Find ideas
           </button>
         </div>
+      ) : boardPins.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-3xl border border-[#EFEFEF] bg-[#FAFAFA] py-16 px-4 text-center">
+          <p className="text-[18px] font-bold text-[#111111]">
+            No {ratingFilter.toUpperCase()} items on this board
+          </p>
+          <p className="mt-1 max-w-sm text-sm text-[#5F5F5F]">
+            All {allBoardPins.length} item{allBoardPins.length === 1 ? '' : 's'} here belong to the other filter.
+          </p>
+          <button
+            type="button"
+            onClick={() => onChangeRatingFilter(ratingFilter === 'sfw' ? 'nsfw' : 'sfw')}
+            className="mt-5 rounded-full bg-[#111111] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#333333]"
+          >
+            Switch to {ratingFilter === 'sfw' ? 'NSFW' : 'SFW'}
+          </button>
+        </div>
       ) : (
         <MasonryGrid
           pins={boardPins}
@@ -165,6 +201,7 @@ export function BoardDetailView({
           onOpenSavePicker={onOpenSavePicker}
           onCopyPrompt={onCopyPrompt}
           onToggleFavorite={onToggleFavorite}
+          onToggleRating={onToggleRating}
           onRemoveFromBoard={onRemoveFromBoard}
           onCopyLink={onCopyLink}
           onHidePin={onHidePin}

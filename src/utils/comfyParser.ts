@@ -1,3 +1,4 @@
+import { getPinRating } from './storeLogic';
 import type { ComfyMetadata, FileInfo, LoraEntry, Pin } from '../types';
 
 export interface ParsedImageMetadata {
@@ -1688,6 +1689,7 @@ export function formatPinAsObsidianMd(pin: Pin): string {
     '---',
     `title: "${pin.title.replace(/"/g, '\\"')}"`,
     `type: ${pin.type}`,
+    `rating: ${getPinRating(pin)}`,
     `category: "${pin.category}"`,
     `created: ${pin.createdAt.slice(0, 10)}`,
   ];
